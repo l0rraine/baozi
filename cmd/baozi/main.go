@@ -4052,6 +4052,9 @@ func main() {
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnWindowAllClosed(func() {})
 	mygo.App.OnSecondInstance(func([]string, string) { app.show() })
+	// 点更新提醒 → 打开设置停在「关于」。必须在 Run 之前注册：
+	// 框架只在通知点击那一刻查监听者，晚一步就漏掉启动的那次点击。
+	mygo.App.OnNotificationClick(app.handleNotificationClick)
 	mygo.App.WhenReady(app.ready)
 
 	log.Printf("配置: %s", cfgPath)

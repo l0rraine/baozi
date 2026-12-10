@@ -62,6 +62,7 @@ func TestLatest(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{
 			"tag_name":     "v9.9.9",
 			"html_url":     "https://example.com/releases/v9.9.9",
+			"body":         "## 改动\n\n- 修了转圈\n",
 			"published_at": "2026-11-20T00:00:00Z",
 			"assets": []map[string]string{
 				{"name": "notes.txt", "browser_download_url": "https://example.com/x.txt"},
@@ -88,6 +89,10 @@ func TestLatest(t *testing.T) {
 	// 只认 windows 的 zip：那张 txt 不能被误当成安装包。
 	if rel.ZipURL != "https://example.com/x.zip" {
 		t.Errorf("ZipURL = %q", rel.ZipURL)
+	}
+	// 更新日志要带回来：关于页那一块直接显示它，不能只剩个版本号。
+	if rel.Notes != "## 改动\n\n- 修了转圈" {
+		t.Errorf("Notes = %q", rel.Notes)
 	}
 }
 

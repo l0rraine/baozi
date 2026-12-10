@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -84,9 +85,13 @@ type settingsWindow struct {
 	srcTessoa   bool
 	srcArke     bool
 
-	// 关于页：启动时要不要在后台查一次新版本。
+	// 关于页：自动检查更新、发现新版后的提醒与自动安装。
 	// 检查结果不在这里存 —— 它属于运行时状态，挂在 application.upd 上。
 	autoUpdate bool
+	// notifyUpdate / autoInstall 是"有新版本以后怎么办"：弹系统通知，还是直接装。
+	// 两者可以同时开：自动安装前仍会弹一条"正在更新"。
+	notifyUpdate bool
+	autoInstall  bool
 	// useProxy / proxyAddr 是"关于"页那个"使用代理 地址"复选框。
 	// 地址不落盘：每次打开设置（load）都从环境变量/系统代理现读一次，
 	// 所以用户把 Clash 换个端口，下次打开设置就跟上了。
@@ -241,6 +246,8 @@ func (s *settingsWindow) load() {
 	s.srcTessoa = cfg.PathSourceEnabled(win.SourceTessoa)
 	s.srcArke = cfg.PathSourceEnabled(win.SourceArke)
 	s.autoUpdate = cfg.UpdateAutoCheck()
+	s.notifyUpdate = cfg.UpdateNotify()
+	s.autoInstall = cfg.UpdateAutoInstall()
 	// 代理：开关来自配置，地址来自"现在系统里实际是什么"。load 在每次 show() 时调，
 	// 所以这就是"设置打开时读取"。
 	s.useProxy = cfg.UpdatesUseProxy()
@@ -854,6 +861,21 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 					}
 				}
 			})
+			// 更新日志就摆在按钮下面：用户点"下载并更新"之前，最想知道的是
+			// "这一版到底改了什么"。只在真有新版本时出现 —— 已是最新时这块
+			// 全是上一版的内容，白占一屏。
+			if snap.Newer && snap.Notes != "" {
+				ui.Column(c).Gap(gapRow).Children(func() {
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, "更新日志 · "+snap.Tag).FontSize(fsBody).Bold().Grow(1).SingleLine()
+					})
+					// 日志是这一页的正文，不是脚注：用 13 号读得动。
+					// 下方留一档块间距，否则最后一行会贴到"使用代理"那个勾上。
+					ui.Text(c, notesPreview(snap.Notes, 12)).FontSize(fsBody).
+						TextColor(t.TextMuted).Padding(0, 0, gapBlock, 0)
+				})
+			}
+
 			// 代理不写"系统代理/环境变量"这种来源名，只给一个开关和地址：
 			// 用户关心的是"走不走 127.0.0.1:7892"，不是这条地址从哪读到的。
 			if s.proxyAddr != "" {
@@ -868,7 +890,10 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 			if res := lastUpdateResult(); res != "" {
 				ui.Text(c, res).FontSize(fsBody).SingleLine()
 			}
-			ui.Checkbox(c, &s.autoUpdate, "启动时自动检查更新")
+			// 三个开关按"从松到紧"排：查不查 → 要不要吵你 → 要不要自己动手。
+			ui.Checkbox(c, &s.autoUpdate, "自动检查新版本")
+			ui.Checkbox(c, &s.notifyUpdate, "发现新版本时提醒")
+			ui.Checkbox(c, &s.autoInstall, "自动下载并安装")
 		})
 
 		// 配置文件路径从顶栏搬到这里：它是"关于这个程序"的信息，不是每帧都要念的
@@ -878,6 +903,49 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 			TextColor(t.TextMuted).SingleLine().Tooltip(s.app.cfgPath)
 	})
 }
+
+// notesPreview 把 GitHub 的发布说明（markdown 原文）压成一段能在关于页里读的文字。
+//
+// 不引 markdown 渲染器：这里要的是"扫一眼知道这一版改了什么"，把 # / ** 这些
+// 记号去掉、列表换成 ·、链接只留文字就够了。行数也必须收 —— 一次发版的说明
+// 可以很长，全铺开会把关于页撑成一米长，反而没人看。
+func notesPreview(notes string, maxLines int) string {
+	notes = strings.ReplaceAll(notes, "\r\n", "\n")
+	notes = mdLink.ReplaceAllString(notes, "$1")
+
+	var out []string
+	for _, raw := range strings.Split(notes, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			// 只保留内容之间的空行，开头和结尾的空白不占行数。
+			if len(out) > 0 && out[len(out)-1] != "" {
+				out = append(out, "")
+			}
+			continue
+		}
+		// 首个标题行丢掉：上面已经有"更新日志 · vX.Y.Z"，再来一句"How's Changed"
+		// 就是同一句话说两遍。
+		if len(out) == 0 && strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimLeft(line, "#"))
+		line = strings.ReplaceAll(line, "**", "")
+		line = strings.ReplaceAll(line, "__", "")
+		if strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") {
+			line = "· " + strings.TrimSpace(line[2:])
+		}
+		out = append(out, line)
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	if maxLines > 0 && len(out) > maxLines {
+		out = append(out[:maxLines], "…")
+	}
+	return strings.Join(out, "\n")
+}
+
+var mdLink = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
 
 // updateStatusText 把一份更新快照翻译成一句话。
 func updateStatusText(s updateSnapshot) string {
@@ -1427,10 +1495,23 @@ func (s *settingsWindow) save() {
 		Tessoa:   boolPtr(s.srcTessoa),
 		Arke:     boolPtr(s.srcArke),
 	}
-	// 关于页：自动检查更新 + 用不用代理，都写具体值（缺省是开）。
+	// 关于页：自动检查更新 + 提醒 / 自动安装 + 用不用代理，都写具体值
+	// （前两项缺省是开/关，代理缺省是开）。
 	auto := s.autoUpdate
+	notify := s.notifyUpdate
+	autoInstall := s.autoInstall
+	if autoInstall {
+		// 自动安装的前提是"会去查"：单独开这一项等于什么都不做，
+		// 用户看到的却是"我明明勾了自动更新"。这里顺手把检查也打开。
+		auto = true
+	}
 	proxyOn := s.useProxy
-	cfg.Updates = config.Updates{AutoCheck: &auto, UseProxy: &proxyOn}
+	cfg.Updates = config.Updates{
+		AutoCheck:   &auto,
+		Notify:      &notify,
+		AutoInstall: &autoInstall,
+		UseProxy:    &proxyOn,
+	}
 
 	if err := config.Save(&cfg, s.app.cfgPath); err != nil {
 		s.message = "保存失败：" + err.Error()
@@ -1490,6 +1571,12 @@ func (s *settingsWindow) save() {
 		s.message = "已保存并生效"
 	}
 	s.app.refilter()
+	// 刚在设置里把"自动检查"打开（或本来就开着）：立刻查一次，别让用户
+	// 保存完还要再点一下"立即检查"才看到结果。只在从没查过时补这一次，
+	// 避免每点一次保存就敲一遍 GitHub。
+	if auto && s.app.upd.snapshot().At.IsZero() {
+		s.app.checkUpdatesNow(nil)
+	}
 	// refilter 在"查询为空"那条路上只换了 a.results，没有排帧（它平时跑在
 	// 输入事件里，输入本身就会带一帧）。设置页是静着保存的，得自己叫一声，
 	// 否则改图标大小 / 最多结果数之后，面板要等下次敲键才变样。

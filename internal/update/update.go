@@ -32,6 +32,7 @@ type Release struct {
 	Tag       string    // 形如 v0.3.0
 	PageURL   string    // 这个 release 的网页地址
 	ZipURL    string    // windows-amd64 那个 zip 的直链（有就带上）
+	Notes     string    // 发布说明（release body，markdown 原文）
 	Published time.Time // 发布时间
 }
 
@@ -62,6 +63,7 @@ func Latest(ctx context.Context) (*Release, error) {
 	var payload struct {
 		TagName     string    `json:"tag_name"`
 		HTMLURL     string    `json:"html_url"`
+		Body        string    `json:"body"`
 		PublishedAt time.Time `json:"published_at"`
 		Assets      []struct {
 			Name               string `json:"name"`
@@ -74,6 +76,7 @@ func Latest(ctx context.Context) (*Release, error) {
 	rel := &Release{
 		Tag:       strings.TrimSpace(payload.TagName),
 		PageURL:   payload.HTMLURL,
+		Notes:     strings.TrimSpace(payload.Body),
 		Published: payload.PublishedAt,
 	}
 	if rel.PageURL == "" {

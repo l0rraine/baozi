@@ -143,11 +143,16 @@ func (c *Config) HideOnStart() bool {
 }
 
 // Updates 是"关于/更新"这块的偏好。真正的检查结果不落盘（每次启动都重新查），
-// 这里只存"要不要自动查"。
+// 这里只存"要不要自动查、要不要提醒、要不要自己装"。
 type Updates struct {
-	// AutoCheck 为真时，每次启动在后台查一次 GitHub Releases（缺省开）。
-	// 检查永远是后台 goroutine + 超时，任何情况下都不许挡启动。
+	// AutoCheck 为真时，每次启动在后台查一次 GitHub Releases，之后每隔几小时再查
+	// （缺省开）。检查永远是后台 goroutine + 超时，任何情况下都不许挡启动。
 	AutoCheck *bool `json:"autoCheck,omitempty"`
+	// Notify 为真时，发现新版本弹一条 Windows 通知，点它直接跳到这里（缺省开）。
+	Notify *bool `json:"notify,omitempty"`
+	// AutoInstall 为真时，发现新版本就不问了：后台下载并替换，然后自己重启
+	// （缺省关）。会动用户的安装目录，所以默认必须是人点一下才动。
+	AutoInstall *bool `json:"autoInstall,omitempty"`
 	// UseProxy 为真时，更新检查/下载走代理（缺省开）。地址不落盘：
 	// 每次打开设置都从环境变量/系统代理现读，用户换了端口不用改配置。
 	UseProxy *bool `json:"useProxy,omitempty"`
@@ -159,6 +164,22 @@ func (c *Config) UpdateAutoCheck() bool {
 		return true
 	}
 	return *c.Updates.AutoCheck
+}
+
+// UpdateNotify 报发现新版本时要不要弹系统通知；没配过就是弹。
+func (c *Config) UpdateNotify() bool {
+	if c.Updates.Notify == nil {
+		return true
+	}
+	return *c.Updates.Notify
+}
+
+// UpdateAutoInstall 报发现新版本后要不要直接下载安装；没配过就是不要。
+//
+// 缺省必须是关：这条路径会覆盖安装目录里的 exe 并让程序退出重启，
+// 用户没点过就不该发生。
+func (c *Config) UpdateAutoInstall() bool {
+	return c.Updates.AutoInstall != nil && *c.Updates.AutoInstall
 }
 
 // UpdatesUseProxy 报更新要不要走代理；没配过就是走（有就比没有强）。

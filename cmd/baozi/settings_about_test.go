@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"baozi/internal/config"
 	"baozi/internal/update"
@@ -33,7 +34,7 @@ func TestSettingsAboutSection(t *testing.T) {
 	}
 	// 这一页只留内容：版本号、GitHub 入口、状态行与按钮、开关。
 	// 灰色标签（"版本""GitHub""更新""网络""上一次"）和括号补充都去掉了。
-	for _, want := range []string{"关于", "立即检查", "启动时自动检查更新"} {
+	for _, want := range []string{"关于", "立即检查", "自动检查新版本", "发现新版本时提醒"} {
 		if !tr.HasText(want) {
 			t.Fatalf("关于页里没找到「%s」", want)
 		}
@@ -229,5 +230,61 @@ func TestDevBuildNeverNags(t *testing.T) {
 	a.upd.ok(rel)
 	if a.latestTag() != "" {
 		t.Fatalf("开发版不该报新版本，latestTag=%q", a.latestTag())
+	}
+}
+
+// 有新版时「关于」页要摆更新日志：用户点"下载并更新"之前，最想知道这一版改了什么。
+func TestAboutShowsChangelog(t *testing.T) {
+	old := version.Version
+	version.Version = "v0.5.7"
+	defer func() { version.Version = old }()
+
+	a := testApp(t)
+	a.upd.ok(&update.Release{
+		Tag:    "v0.5.8",
+		ZipURL: "https://example.com/baozi.zip",
+		Notes:  "## 改动\n\n- 跨网互传不再转圈\n- 设置页多了更新日志\n",
+	})
+	s := &settingsWindow{app: a}
+	s.load()
+	tr := ui.NewTester(s.view, 900, 820)
+	tr.Frame()
+	if err := tr.Click(settingsNavItems[secAbout]); err != nil {
+		t.Fatalf("点左栏「关于」失败：%v", err)
+	}
+	tr.Advance(600 * time.Millisecond)
+	tr.Frame()
+
+	if !tr.HasText("更新日志 · v0.5.8") {
+		t.Fatal("关于页没有更新日志块的标题")
+	}
+	// markdown 记号要清掉，留能读的正文。
+	if !tr.HasText("跨网互传不再转圈") {
+		t.Fatal("更新日志正文没显示出来")
+	}
+	if tr.HasText("## 改动") {
+		t.Fatal("markdown 的 # 记号漏到界面上了")
+	}
+}
+
+// 已是最新时不摆更新日志：那一块没有新信息，白占一屏。
+func TestAboutHidesChangelogWhenCurrent(t *testing.T) {
+	old := version.Version
+	version.Version = "v0.5.8"
+	defer func() { version.Version = old }()
+
+	a := testApp(t)
+	a.upd.ok(&update.Release{Tag: "v0.5.8", Notes: "## 改动\n- 跨网互传不再转圈"})
+	s := &settingsWindow{app: a}
+	s.load()
+	tr := ui.NewTester(s.view, 900, 820)
+	tr.Frame()
+	if err := tr.Click(settingsNavItems[secAbout]); err != nil {
+		t.Fatalf("点左栏「关于」失败：%v", err)
+	}
+	tr.Advance(600 * time.Millisecond)
+	tr.Frame()
+	if tr.HasText("更新日志 · v0.5.8") {
+		t.Fatal("已是最新时不该再摆更新日志")
 	}
 }

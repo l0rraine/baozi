@@ -4,12 +4,14 @@ import (
 	"context"
 	"log"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"baozi/internal/update"
 	"baozi/internal/version"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
 )
 
@@ -40,6 +42,10 @@ type updateState struct {
 	err  string          // 最近一次失败的原因（空表示没失败过）
 	at   time.Time       // 最近一次发起检查的时刻
 
+	// notifiedTag 是"已经为哪个版本弹过通知"。每 6 小时查一轮，不加这个的话
+	// 同一个版本会没完没了地弹 —— 提醒一次就够了，用户点过或忽略过都算数。
+	notifiedTag string
+
 	// 下载/覆盖阶段的状态。"关于"页在 installing 时把按钮换成一句进度，
 	// 用户能看见下到哪一步了（下载慢的时候尤其重要）。
 	installing bool
@@ -54,13 +60,20 @@ type updateSnapshot struct {
 	Tag        string
 	PageURL    string
 	ZipURL     string
+	Notes      string
 	Newer      bool
 	Err        string
 	At         time.Time
 	Current    string
 }
 
-// startUpdateCheck 在启动后**后台**查一次新版本。
+// updateCheckEvery 是"开着自动检查"时的复查间隔。
+//
+// 六小时：比"只在启动时查一次"实用得多（这程序常年开着不关），又不至于把
+// GitHub API 的限额当柴火烧 —— 一天四次，连不上也只是四条日志。
+const updateCheckEvery = 6 * time.Hour
+
+// startUpdateCheck 在启动后**后台**查一次新版本，并在自动检查开着时每 6 小时复查。
 //
 // 三条硬约束（用户明确要求"一定不要阻塞正常功能"）：
 //  1. 只起 goroutine，调用方立刻返回 —— 线程池里那个 goroutine 先睡 3 秒，
@@ -85,6 +98,17 @@ func (a *application) startUpdateCheck() {
 		// 启动后先让一让：这时候正在抓屏、扫索引、拉起钩子，网络请求晚几秒毫无损失。
 		time.Sleep(3 * time.Second)
 		a.runUpdateCheck(false)
+		// 长时间挂着的时候也要复查 —— 只查启动那一次的话，一个开着一周不关的
+		// 程序永远看不到这一周里发的新版本。
+		for {
+			time.Sleep(updateCheckEvery)
+			if a.cfg == nil || !a.cfg.UpdateAutoCheck() {
+				// 用户中途在设置里关掉了：不必真退出这条 goroutine，
+				// 下一轮再看一眼就行，醒来没有成本。
+				continue
+			}
+			a.runUpdateCheck(false)
+		}
 	}()
 }
 
@@ -130,6 +154,114 @@ func (a *application) runUpdateCheck(manual bool) {
 	// 结果变了：面板底栏的提示和关于页的状态都得跟上。
 	// 这里只是排一帧，不重烘玻璃 —— 与外观无关的状态变化不该触发整张底图重算。
 	a.refreshUpdateUI()
+
+	if newer {
+		a.afterNewVersion(rel)
+	}
+}
+
+// afterNewVersion 处理"确实有新版"之后该做的两件事：提醒，或者直接装。
+//
+// 提醒先做：自动安装会覆盖安装目录并让程序退出，用户至少要看见一句
+// "正在更新到 vX"。安装失败也不会走到这里之外（installUpdate 自己写进度）。
+func (a *application) afterNewVersion(rel *update.Release) {
+	notify := a.cfg != nil && a.cfg.UpdateNotify()
+	auto := a.cfg != nil && a.cfg.UpdateAutoInstall()
+
+	if notify {
+		a.notifyUpdate(rel)
+	}
+
+	if auto {
+		// 已经装了/正在装：不叠加。
+		snap := a.upd.snapshot()
+		if snap.Installing {
+			return
+		}
+		if snap.ZipURL == "" {
+			// 没有 Windows 包时自动更新无从谈起，留给用户点「打开下载页」。
+			log.Printf("更新: %s 没有 Windows 包，跳过自动安装", rel.Tag)
+			return
+		}
+		log.Printf("更新: 自动安装 %s", rel.Tag)
+		a.installUpdate(snap)
+	}
+}
+
+// notifyTag 是更新通知的固定 ID：同一个 ID 再弹一次会替换掉旧的那条，
+// 通知中心里不会堆成一排。点它时按这个前缀认得出来。
+const notifyTag = "baozi-update"
+
+// notifyUpdate 弹一条 Windows 通知。同一个版本只弹一次。
+//
+// 用框架自带的通知（Windows 上就是通知区域气泡，会进通知中心），
+// 不自绘"小卡片"：系统通知的显示位置、免打扰、专注模式都由系统统一管，
+// 自己画一个反而会在全屏游戏/演示时冒出来。
+func (a *application) notifyUpdate(rel *update.Release) {
+	a.upd.mu.Lock()
+	already := a.upd.notifiedTag == rel.Tag
+	a.upd.notifiedTag = rel.Tag
+	a.upd.mu.Unlock()
+	if already {
+		return
+	}
+	body := notificationBody(rel)
+	n := mygo.NewNotification(mygo.NotificationOptions{
+		ID:    notifyTag,
+		Title: "Baozi " + rel.Tag + " 可以更新",
+		Body:  body,
+	})
+	if err := n.Show(); err != nil {
+		// 通知被系统关掉不算错误：面板底栏和关于页一样能看到新版本。
+		log.Printf("更新: 弹通知失败（%v）", err)
+		return
+	}
+	log.Printf("更新: 已提醒 %s", rel.Tag)
+}
+
+// notificationBody 把更新说明压成一行，塞进系统通知。
+//
+// 通知正文只有两三行的位置，取第一条有信息量的话就够了（标题行跳过：
+// 通知自己的标题已经写了版本号）；完整说明在关于页里。
+func notificationBody(rel *update.Release) string {
+	for _, line := range strings.Split(rel.Notes, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimLeft(line, "-*•"))
+		if line == "" {
+			continue
+		}
+		if r := []rune(line); len(r) > 90 {
+			return string(r[:90]) + "…"
+		}
+		return line
+	}
+	return "点这里查看更新内容，或直接安装。"
+}
+
+// openSettingsAbout 打开设置窗并停在「关于」这一页。
+func (a *application) openSettingsAbout() {
+	if a.settings == nil {
+		return
+	}
+	a.settings.navSel = secAbout
+	a.settings.navPrev = secAbout
+	a.settings.navJump = secAbout
+	a.settings.navTarget = secAbout
+	a.settings.navStill = 0
+	a.settings.navDeadline = time.Now().Add(settingsNavLock)
+	a.settings.show()
+}
+
+// handleNotificationClick 接住系统通知的点击。ID 是 baozi-update 时直接把
+// 设置窗拉到「关于」页 —— 用户点提醒的意思就是"给我看看更新了什么"。
+func (a *application) handleNotificationClick(id string) {
+	if id != notifyTag {
+		return
+	}
+	a.openSettingsAbout()
 }
 
 // refreshUpdateUI 请两块界面各重画一帧。
@@ -192,6 +324,7 @@ func (s *updateState) snapshot() updateSnapshot {
 		out.Tag = s.last.Tag
 		out.PageURL = s.last.PageURL
 		out.ZipURL = s.last.ZipURL
+		out.Notes = s.last.Notes
 		out.Newer = update.Newer(cur, s.last.Tag)
 	}
 	return out

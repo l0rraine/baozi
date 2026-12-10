@@ -10,6 +10,8 @@ import (
 
 	"baozi/internal/history"
 	"baozi/internal/search"
+	"baozi/internal/update"
+	"baozi/internal/version"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -136,6 +138,33 @@ func TestUIAuditShots(t *testing.T) {
 			tr.Frame()
 		}
 		save(fmt.Sprintf("settings-%d-%s", sec, settingsNavItems[sec]), tr)
+	}
+
+	// 7b. 关于页 · 有新版本：更新日志和三个开关摆在一起是什么样。
+	{
+		old := version.Version
+		version.Version = "v0.5.7"
+		a := testApp(t)
+		a.upd.ok(&update.Release{
+			Tag:    "v0.5.8",
+			ZipURL: "https://example.com/baozi.zip",
+			Notes: "## 改了什么\n\n" +
+				"- 跨网互传不再转圈：信令配对修掉了方向性死锁\n" +
+				"- 同 WiFi 的两台机器改走局域网直取，一秒命中\n" +
+				"- 设置页新增更新日志，有新版时直接看改了什么\n" +
+				"- 自动检查改成启动时一次、之后每 6 小时一次\n",
+		})
+		s := &settingsWindow{app: a}
+		s.load()
+		tr := ui.NewTester(s.view, 900, 820)
+		tr.Frame()
+		if err := tr.Click(settingsNavItems[secAbout]); err != nil {
+			t.Fatalf("点左栏「关于」: %v", err)
+		}
+		tr.Advance(600 * time.Millisecond)
+		tr.Frame()
+		save("settings-about-newer", tr)
+		version.Version = old
 	}
 
 	// 8. 右键菜单。

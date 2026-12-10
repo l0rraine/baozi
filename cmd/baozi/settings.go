@@ -301,6 +301,31 @@ const (
 	secAbout
 )
 
+// 面板和设置窗共用的字号台阶：11 / 13 / 15 / 16。
+//
+// 之前是 10/11/12/13/14/15 六档挤在五个像素里。一档只差 1px 算不上层次 ——
+// 眼睛分辨不出来，只会觉得"字号好像有点乱"。四档各有明确的职务：
+// 11 是说明、路径、读数（比正文淡一档），13 是正文和控件标签，15 是卡片标题，
+// 16 是窗口标题。再要新字号先回来看看能不能并进这四档，别又添第五个。
+//
+// "最矮 11" 也是硬规矩：10px 的中文在 100% 缩放下就是一堆笔画，读不动。
+const (
+	fsCaption float32 = 11
+	fsBody    float32 = 13
+	fsLead    float32 = 15
+	fsWindow  float32 = 16
+)
+
+// 设置页的三级间距：卡片之间 20、卡片里的块之间 12、同一块里的行 8。
+//
+// 组内必须小于组间。上一版是卡片间距 12、段内 10~14 —— 段与段粘成一片，
+// 段内反而在呼吸，卡片的分组等于没做。
+const (
+	gapSection float32 = 20
+	gapBlock   float32 = 12
+	gapRow     float32 = 8
+)
+
 func (s *settingsWindow) view(c *ui.Context) {
 	// 和面板同一套判断：玻璃的明暗跟壁纸走，不跟系统的明暗外观走。
 	if s.app != nil && s.app.frost != nil {
@@ -386,8 +411,11 @@ func (s *settingsWindow) body(c *ui.Context, t *ui.Theme) {
 	// 去掉符号，只留两个字 —— 顶栏是导航区，不是内容区。
 	ui.Row(c).Padding(16, 20, 12, 20).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Gap(3).Children(func() {
-			ui.Text(c, "Baozi 设置").FontSize(16).Bold()
-			ui.Text(c, "改动保存后立即生效；配置文件在 "+s.app.cfgPath).FontSize(11).TextColor(t.TextMuted).SingleLine()
+			ui.Text(c, "Baozi 设置").FontSize(fsWindow).Bold()
+			// 顶栏只留一句"改完就生效"。配置文件路径原先挂在这行后面 ——
+			// 一条 60 多字符的绝对路径塞在副标题里，等于每帧都在教用户看路径，
+			// 而想找配置的人会去「关于」那一页。
+			ui.Text(c, "改动保存后立即生效").FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 		})
 		// 隐藏了窗口按钮，得自己给一个关到托盘的口子。
 		if ui.Button(c, "关闭").Clicked() {
@@ -416,7 +444,7 @@ func (s *settingsWindow) body(c *ui.Context, t *ui.Theme) {
 	// 内容区的边界就出来了，又不至于把整窗切成三截。
 	ui.Divider(c)
 	ui.Row(c).Padding(12, 20, 14, 20).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, s.message).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
+		ui.Text(c, s.message).FontSize(fsCaption).TextColor(t.TextMuted).Grow(1).SingleLine()
 		if ui.Button(c, "重新载入").Clicked() {
 			s.load()
 		}
@@ -436,14 +464,14 @@ func (s *settingsWindow) navColumn(c *ui.Context, t *ui.Theme) {
 				s.navList.Key = func(i int) any { return settingsNavItems[i] }
 				s.navList.Label = func(i int) string { return settingsNavItems[i] }
 				ui.List(c, &s.navList, len(settingsNavItems), func(i int) {
-					ui.Text(c, settingsNavItems[i]).FontSize(13).Padding(8, 10).Radius(6).SingleLine()
+					ui.Text(c, settingsNavItems[i]).FontSize(fsBody).Padding(8, 10).Radius(6).SingleLine()
 				}).Grow(1)
 			})
 		})
 	})
 }
 
-// sectionsColumn 是右栏正文：一段一张白色圆角卡片，卡片之间留 12 的缝 ——
+// sectionsColumn 是右栏正文：一段一张白色圆角卡片，卡片之间留 gapSection 的缝 ——
 // 不再用分隔线，分组的活儿全交给留白（Argus 的做法）。
 //
 // 滚动容器挂 TrackScroll，位置记在 s.track 里。两个方向各管一头：
@@ -456,7 +484,7 @@ func (s *settingsWindow) sectionsColumn(c *ui.Context, t *ui.Theme) {
 	jumped := s.navJump >= 0
 	scroll := ui.Scroll(c).TrackScroll(&s.track).Grow(1)
 	scroll.Children(func() {
-		ui.Column(c).Padding(12, 0, 16, 0).Gap(12).Children(func() {
+		ui.Column(c).Padding(12, 0, 16, 0).Gap(gapSection).Children(func() {
 			s.section(c, t, secHotkey, func() { s.hotkeySection(c, t) })
 			s.section(c, t, secAppearance, func() { s.appearanceSection(c, t) })
 			s.section(c, t, secFollow, func() { s.followSection(c, t) })
@@ -588,7 +616,7 @@ func (s *settingsWindow) targetVisible(scroll ui.Element) bool {
 func (s *settingsWindow) section(c *ui.Context, t *ui.Theme, idx int, build func()) {
 	el := ui.Column(c).Background(ui.Transparent).Children(func() {
 		ui.Column(c).Background(settingsCard(t)).Radius(10).
-			Padding(16, 18).Gap(12).Children(build)
+			Padding(18, 20).Gap(gapBlock).Children(build)
 	})
 	for len(s.sectionEls) <= idx {
 		s.sectionEls = append(s.sectionEls, ui.Element{})
@@ -601,118 +629,143 @@ func (s *settingsWindow) section(c *ui.Context, t *ui.Theme, idx int, build func
 }
 
 func (s *settingsWindow) hotkeySection(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Gap(10).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "唤出", "")
-		ui.Checkbox(c, &s.doubleCtrl, "双击 Ctrl 唤出面板")
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "两次 Ctrl 的最大间隔（毫秒）").FontSize(12).TextColor(t.TextMuted)
-			// 下限 100：50ms 那档实测只有"真正的连击"能命中，手速正常的人大半
-			// 次数打不开面板，留着只会让人以为坏了。
-			ui.NumberInput(c, &s.interval, 100, 900, 50).Width(120)
-			ui.Text(c, fmt.Sprintf("%.0f ms", s.interval)).FontSize(12).TextColor(t.TextMuted)
+		// 唤出方式（怎么按）和启动行为（开不开机、弹不弹）是两件事，分开成两块：
+		// 行距 8、块距 12，一眼能看出"这三行说的是一回事"。
+		ui.Column(c).Gap(gapRow).Children(func() {
+			ui.Checkbox(c, &s.doubleCtrl, "双击 Ctrl 唤出面板")
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "两次 Ctrl 的最大间隔（毫秒）").FontSize(fsBody).TextColor(t.TextMuted)
+				// 下限 100：50ms 那档实测只有"真正的连击"能命中，手速正常的人大半
+				// 次数打不开面板，留着只会让人以为坏了。
+				// 框里的数就是当前值，右边不再重复一个"200 ms"——同一句话摆两遍只是噪音。
+				ui.NumberInput(c, &s.interval, 100, 900, 50).Width(132)
+			})
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "备用组合键").FontSize(fsBody).TextColor(t.TextMuted)
+				ui.TextInput(c, &s.combo).Width(240).Placeholder("Alt+Shift+Space，留空则不注册")
+			})
 		})
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "备用组合键").FontSize(12).TextColor(t.TextMuted)
-			ui.TextInput(c, &s.combo).Width(240).Placeholder("Alt+Shift+Space，留空则不注册")
+		ui.Column(c).Gap(gapRow).Children(func() {
+			ui.Checkbox(c, &s.fullscreen, "全屏应用（游戏、全屏视频）前台时不响应")
+			ui.Checkbox(c, &s.openAtLogin, "开机自动启动")
+			// 「静默启动」四个字说不清是哪一步静默：它管的是"开机起来时别弹面板"，
+			// 跟上面那条"开机自动启动"是一对，写清楚才看得出先后关系。
+			ui.Checkbox(c, &s.hideOnStart, "启动时不弹出面板（只用双击 Ctrl 唤出）")
 		})
-		ui.Checkbox(c, &s.fullscreen, "全屏应用（游戏、全屏视频）前台时不响应")
-		ui.Checkbox(c, &s.openAtLogin, "开机自动启动")
-		ui.Checkbox(c, &s.hideOnStart, "静默启动")
 	})
 }
 
 // followSection 是"文件对话框跟随"的开关：一个总开关 + 每一种目录来源各一个勾选。
 // 关掉的来源连读都不读（跟随器每次轮询都会问一遍，改完保存立刻生效，不用重启）。
 func (s *settingsWindow) followSection(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Gap(10).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "文件对话框跟随", "")
 		ui.Checkbox(c, &s.followOn, "启用跟随")
 
-		ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "目录来源").FontSize(12).TextColor(t.TextMuted).Width(70)
-			ui.Checkbox(c, &s.srcExplorer, "资源管理器")
-			ui.Checkbox(c, &s.srcTotalCmd, "Total Commander")
-			ui.Checkbox(c, &s.srcOpus, "Directory Opus")
-		})
-		ui.Row(c).Gap(18).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "").Width(70)
-			ui.Checkbox(c, &s.srcXyplorer, "XYplorer")
-			ui.Checkbox(c, &s.srcXplorer2, "xplorer2")
-			ui.Checkbox(c, &s.srcTessoa, "tessoa")
-			ui.Checkbox(c, &s.srcArke, "Arke")
+		// 七个来源排成三列网格。原来是两行 3+4 硬摆：标签「目录来源」占掉 70，
+		// 第二行再拿一个等宽空文本占位对齐 —— 右边缘参差，看着像没排完，
+		// 而且换一个更长的来源名（Total Commander）就又歪一次。
+		// 网格每列等宽、左边缘对齐，多出来的那一项落在最后一行第一格，一眼数得清。
+		ui.Column(c).Gap(gapRow).Children(func() {
+			ui.Text(c, "目录来源").FontSize(fsBody).TextColor(t.TextMuted)
+			// JustifyItems(Start)：勾选框保持自己的宽度，别被拉满整格 ——
+			// 拉满之后悬停高亮会铺一大片，七个勾看着像七块色板。
+			ui.Grid(c).Columns(3).GapX(16).GapY(gapRow).JustifyItems(ui.Start).Children(func() {
+				ui.Checkbox(c, &s.srcExplorer, "资源管理器")
+				ui.Checkbox(c, &s.srcTotalCmd, "Total Commander")
+				ui.Checkbox(c, &s.srcOpus, "Directory Opus")
+				ui.Checkbox(c, &s.srcXyplorer, "XYplorer")
+				ui.Checkbox(c, &s.srcXplorer2, "xplorer2")
+				ui.Checkbox(c, &s.srcTessoa, "tessoa")
+				ui.Checkbox(c, &s.srcArke, "Arke")
+			})
 		})
 	})
 }
 
 func (s *settingsWindow) rankSection(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Gap(10).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "排序", "")
-		sliderRow(c, t, "频次（用得多的靠前）", &s.wFreq)
-		sliderRow(c, t, "类型（可执行文件、快捷方式靠前）", &s.wType)
-		sliderRow(c, t, "准确性（名字匹配得越准越靠前）", &s.wAcc)
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "类型优先级").FontSize(12).TextColor(t.TextMuted).Width(150)
-			ui.TextInput(c, &s.typeOrder).Grow(1).Placeholder(".exe, .lnk, .msc（逗号分隔，越靠前越优先）")
+		ui.Column(c).Gap(gapRow).Children(func() {
+			sliderRow(c, t, "频次（用得多的靠前）", &s.wFreq)
+			sliderRow(c, t, "类型（可执行文件、快捷方式靠前）", &s.wType)
+			sliderRow(c, t, "准确性（名字匹配得越准越靠前）", &s.wAcc)
+			// 类型优先级是一张十一项的清单。单行输入框只露得出前半截，后半截得在框里
+			// 横向拖着看 —— 等于让人记住一张看不见的表。两行多行框一次看全，
+			// 逗号和换行都算分隔（splitList 两种都拆）。
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Text(c, "类型优先级（越靠前越优先）").FontSize(fsBody).TextColor(t.TextMuted)
+				// MinHeight 必须显式压下来：框架给 TextArea 的默认最小高是 Space(20)=80，
+				// 不覆盖的话 Height(52) 会被它顶回去，一行字下面留一大片空白。
+				ui.TextArea(c, &s.typeOrder).Height(52).MinHeight(52).FontSize(fsBody).
+					Placeholder(".exe, .lnk, .msc（逗号或换行分隔）")
+			})
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "最多显示结果数").FontSize(fsBody).TextColor(t.TextMuted).Width(150)
+				ui.NumberInput(c, &s.maxResults, 10, 500, 10).Width(132)
+			})
+			ui.Checkbox(c, &s.thumbnails, "图片、视频、PDF 显示内容缩略图")
 		})
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "最多显示结果数").FontSize(12).TextColor(t.TextMuted).Width(150)
-			ui.NumberInput(c, &s.maxResults, 10, 500, 10).Width(120)
-		})
-		ui.Checkbox(c, &s.thumbnails, "图片、视频、PDF 显示内容缩略图")
 	})
 }
 
 // 面板尺寸没有设置项：直接拖面板的四条边就改，松手后落盘，下次启动照旧。
 
 func (s *settingsWindow) indexSection(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Gap(10).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "索引", "")
-		ui.Row(c).Gap(12).Children(func() {
-			labelledTextArea(c, t, "索引的磁盘/目录", &s.roots)
-			labelledTextArea(c, t, "排除的目录名或路径片段", &s.excludes)
-		})
-		// 自用目录（配置/日志/索引文件）是"收录但不跟增量"：搜得到，但文件时间要等
-		// 下次全量重建才刷新。这一行免得用户以为索引坏了。
-		ui.Text(c, "自用目录 %LOCALAPPDATA%\\Baozi 照常收录、能搜到，但不跟随实时变化：那里文件的时间戳要等下次全量重建才刷新，属正常现象。").
-			FontSize(11).TextColor(t.TextMuted)
-		ui.Row(c).Gap(16).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Gap(gapRow).Children(func() {
+			ui.Row(c).Gap(12).Children(func() {
+				labelledTextArea(c, t, "索引的磁盘/目录", &s.roots)
+				labelledTextArea(c, t, "排除的目录名或路径片段", &s.excludes)
+			})
+			// 自用目录（配置/日志/索引文件）是"收录但不跟增量"：搜得到，但文件时间要等
+			// 下次全量重建才刷新。这一行免得用户以为索引坏了。
+			// 原来那句把 %LOCALAPPDATA% 整条路径和"属正常现象"都写进去了 ——
+			// 用户要的是"我的文件会不会搜不到"，不是变量名，也不是免责声明。
+			ui.Text(c, "Baozi 自己的配置、日志和索引文件也会被搜到，但文件时间要等下次全量重建才刷新。").
+				FontSize(fsCaption).TextColor(t.TextMuted)
 			ui.Checkbox(c, &s.includeHidden, "包含隐藏文件")
-		})
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			// 索引是实时的（USN 增量 / 目录扫描 + 增量合并），不需要"每隔多久自动
 			// 重建一次"这种东西 —— 那只是在给"索引不可信该怎么兜底"找一个数字，
 			// 而那个数字谁也说不出该填多少。要重建就按这个按钮，一次算一次。
-			if ui.Button(c, "立即重建索引").Clicked() {
-				go s.app.rescan()
-				if s.app.serviceAlive() {
-					s.message = "已请求索引服务重建"
-				} else {
-					s.message = "已开始后台重建索引"
+			// 按钮放在 Row 里：Column 会把子元素横向拉满，一个"立即重建索引"
+			// 就变成横贯整张卡的一条 —— 按钮的宽度要跟着字走。
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "立即重建索引").Clicked() {
+					go s.app.rescan()
+					if s.app.serviceAlive() {
+						s.message = "已请求索引服务重建"
+					} else {
+						s.message = "已开始后台重建索引"
+					}
 				}
-			}
+			})
 		})
 		// 索引服务：直接读 NTFS 的 USN Journal，比目录扫描快一个量级，代价是要装一个服务。
 		ui.Divider(c)
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Gap(gapRow).Children(func() {
 			installed, running := s.indexServiceState()
 			state := indexServiceStateText(s.app.serviceAlive(), running, installed)
-			ui.Text(c, "快速索引服务："+state).FontSize(12).TextColor(t.TextMuted)
-		})
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "启用快速索引（需管理员）").Clicked() {
-				if err := s.app.runIndexService("--install"); err != nil {
-					s.message = "启用失败：" + err.Error()
-				} else {
-					s.message = "请在 UAC 弹窗里确认，服务装好后索引会自动重建"
+			ui.Text(c, "快速索引服务："+state).FontSize(fsBody).TextColor(t.TextMuted)
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "启用快速索引（需管理员）").Clicked() {
+					if err := s.app.runIndexService("--install"); err != nil {
+						s.message = "启用失败：" + err.Error()
+					} else {
+						s.message = "请在 UAC 弹窗里确认，服务装好后索引会自动重建"
+					}
 				}
-			}
-			if ui.Button(c, "停用并卸载").Clicked() {
-				if err := s.app.runIndexService("--uninstall"); err != nil {
-					s.message = "卸载失败：" + err.Error()
-				} else {
-					s.message = "请在 UAC 弹窗里确认；之后回到目录扫描"
+				if ui.Button(c, "停用并卸载").Clicked() {
+					if err := s.app.runIndexService("--uninstall"); err != nil {
+						s.message = "卸载失败：" + err.Error()
+					} else {
+						s.message = "请在 UAC 弹窗里确认；之后回到目录扫描"
+					}
 				}
-			}
+			})
 		})
 	})
 }
@@ -737,7 +790,7 @@ func indexServiceStateText(alive, running, installed bool) string {
 	case alive:
 		return "运行中（USN 增量维护，主程序无需管理员权限）"
 	case running:
-		return "已启动，正在建首轮索引（把它跑完就转「运行中」）"
+		return "已启动，正在建首轮索引（本轮建完自动转「运行中」）"
 	case installed:
 		return "已安装但未运行"
 	default:
@@ -753,69 +806,76 @@ func indexServiceStateText(alive, running, installed bool) string {
 // 滚动、点按钮都不会被网络挡住。
 func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 	snap := s.app.upd.snapshot()
-	ui.Column(c).Gap(10).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		// 这一页只摆内容，不摆灰色说明：标签、注释、括号里的补充全部去掉，
 		// 剩下"版本号 / GitHub 入口 / 更新状态 / 网络 / 开关"五行。
 		sectionTitle(c, t, "关于", "")
 
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, version.Display()).FontSize(12).Bold()
-		})
-
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c, "github.com/"+update.Repo).Clicked() {
-				openExternal(update.RepoPage)
-			}
+		// 版本和仓库入口是一块"这是什么"，用 fsLead 收成一整块，不再两行等宽空行。
+		ui.Column(c).Gap(gapRow).Children(func() {
+			ui.Text(c, version.Display()).FontSize(fsLead).Bold()
+			// 按钮包在 Row 里，别被 Column 拉成整行宽。
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c, "github.com/"+update.Repo).Clicked() {
+					openExternal(update.RepoPage)
+				}
+			})
 		})
 
 		ui.Divider(c)
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, updateStatusText(snap)).FontSize(12).Grow(1).SingleLine()
-			if snap.Newer && !snap.Installing {
-				if snap.ZipURL != "" {
-					if ui.PrimaryButton(c, "下载并更新").Clicked() {
-						s.app.installUpdate(snap)
-						s.message = "开始更新 " + snap.Tag + "…"
-					}
-				}
-				if ui.Button(c, "打开下载页").Clicked() {
-					page := snap.PageURL
-					if page == "" {
-						page = update.ReleasePage
-					}
-					openExternal(page)
-				}
-			}
-			busy := snap.Busy || snap.Installing
-			if ui.Button(c, "立即检查").Clicked() {
-				if !busy {
-					// 不在底栏写"正在检查"：状态行自己已经是"正在检查…"，底栏再挂
-					// 一句就变成了两处进度、而且查完没人清它 —— 看着像卡住。
-					s.message = ""
-					s.app.checkUpdatesNow(func() {
-						// 查完排一帧，让这一行文字换成新结果。
-						s.win.Update(func() {})
-					})
-				}
-			}
-		})
-		// 代理不写"系统代理/环境变量"这种来源名，只给一个开关和地址：
-		// 用户关心的是"走不走 127.0.0.1:7892"，不是这条地址从哪读到的。
-		if s.proxyAddr != "" {
-			el := ui.Checkbox(c, &s.useProxy, "使用代理 "+s.proxyAddr)
-			if el.Changed() {
-				// 立刻生效：下一次检查/下载就按新开关走，不必等保存。
-				update.SetUseProxy(s.useProxy)
-			}
-		} else {
-			ui.Text(c, "未检测到代理").FontSize(12)
-		}
-		if res := lastUpdateResult(); res != "" {
+		ui.Column(c).Gap(gapRow).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, res).FontSize(12).Grow(1).SingleLine()
+				ui.Text(c, updateStatusText(snap)).FontSize(fsBody).Grow(1).SingleLine()
+				if snap.Newer && !snap.Installing {
+					if snap.ZipURL != "" {
+						if ui.PrimaryButton(c, "下载并更新").Clicked() {
+							s.app.installUpdate(snap)
+							s.message = "开始更新 " + snap.Tag + "…"
+						}
+					}
+					if ui.Button(c, "打开下载页").Clicked() {
+						page := snap.PageURL
+						if page == "" {
+							page = update.ReleasePage
+						}
+						openExternal(page)
+					}
+				}
+				busy := snap.Busy || snap.Installing
+				if ui.Button(c, "立即检查").Clicked() {
+					if !busy {
+						// 不在底栏写"正在检查"：状态行自己已经是"正在检查…"，底栏再挂
+						// 一句就变成了两处进度、而且查完没人清它 —— 看着像卡住。
+						s.message = ""
+						s.app.checkUpdatesNow(func() {
+							// 查完排一帧，让这一行文字换成新结果。
+							s.win.Update(func() {})
+						})
+					}
+				}
 			})
-		}
-		ui.Checkbox(c, &s.autoUpdate, "启动时自动检查更新")
+			// 代理不写"系统代理/环境变量"这种来源名，只给一个开关和地址：
+			// 用户关心的是"走不走 127.0.0.1:7892"，不是这条地址从哪读到的。
+			if s.proxyAddr != "" {
+				el := ui.Checkbox(c, &s.useProxy, "使用代理 "+s.proxyAddr)
+				if el.Changed() {
+					// 立刻生效：下一次检查/下载就按新开关走，不必等保存。
+					update.SetUseProxy(s.useProxy)
+				}
+			} else {
+				ui.Text(c, "未检测到代理").FontSize(fsBody)
+			}
+			if res := lastUpdateResult(); res != "" {
+				ui.Text(c, res).FontSize(fsBody).SingleLine()
+			}
+			ui.Checkbox(c, &s.autoUpdate, "启动时自动检查更新")
+		})
+
+		// 配置文件路径从顶栏搬到这里：它是"关于这个程序"的信息，不是每帧都要念的
+		// 副标题。想找配置的人会翻到这一页，不想找的人不该每次打开设置都读一条
+		// 60 多字符的绝对路径。
+		ui.Text(c, "配置文件："+s.app.cfgPath).FontSize(fsCaption).
+			TextColor(t.TextMuted).SingleLine().Tooltip(s.app.cfgPath)
 	})
 }
 
@@ -861,28 +921,28 @@ func (s *settingsWindow) commandsPage(c *ui.Context, t *ui.Theme) {
 	if dup := s.duplicateKeywords(); len(dup) > 0 {
 		ui.Row(c).Padding(8, 18).Children(func() {
 			ui.Text(c, "激活词重复："+strings.Join(dup, "、")+" —— 这几条会同时出现在结果里，容易点错。").
-				FontSize(11).TextColor(t.Warning)
+				FontSize(fsCaption).TextColor(t.Warning)
 		})
 	}
 
 	// 命令页也是两张卡片：左边清单、右边表单，中间靠留白分开（不画分隔线）。
-	ui.Row(c).Grow(1).Padding(12, 0, 16, 0).Gap(12).Children(func() {
+	ui.Row(c).Grow(1).Padding(12, 0, 16, 0).Gap(16).Children(func() {
 		// 左列：清单（一张卡片）
 		ui.Column(c).Width(240).FillHeight().Background(settingsCard(t)).Radius(10).Clip().Children(func() {
-			ui.Column(c).Grow(1).Padding(12, 10).Gap(6).Children(func() {
+			ui.Column(c).Grow(1).Padding(14, 12).Gap(gapRow).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "命令").FontSize(13).Bold()
-					ui.Text(c, fmt.Sprintf("%d 条", len(s.cmds))).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, "命令").FontSize(fsBody).Bold()
+					ui.Text(c, fmt.Sprintf("%d 条", len(s.cmds))).FontSize(fsCaption).TextColor(t.TextMuted)
 				})
 				ui.Column(c).Grow(1).Children(func() {
 					if len(s.cmds) == 0 {
-						ui.Text(c, "还没有命令，点下面「新建」").FontSize(12).TextColor(t.TextMuted)
+						ui.Text(c, "还没有命令，点下面「新建」").FontSize(fsBody).TextColor(t.TextMuted)
 						return
 					}
 					lst := ui.List(c, &s.cmdList, len(s.cmds), func(i int) {
 						ui.Column(c).Padding(6, 10).Radius(6).Gap(2).Children(func() {
-							ui.Text(c, s.cmds[i].Name).FontSize(13).SingleLine()
-							ui.Text(c, strings.Join(s.cmds[i].Keywords(), " · ")).FontSize(11).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, s.cmds[i].Name).FontSize(fsBody).SingleLine()
+							ui.Text(c, strings.Join(s.cmds[i].Keywords(), " · ")).FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 						})
 					}).Grow(1)
 					if lst.Changed() {
@@ -905,37 +965,38 @@ func (s *settingsWindow) commandsPage(c *ui.Context, t *ui.Theme) {
 		ui.Column(c).Grow(1).FillHeight().Background(settingsCard(t)).Radius(10).Clip().Children(func() {
 			if len(s.cmds) == 0 || s.cmdSel < 0 || s.cmdSel >= len(s.cmds) {
 				ui.Column(c).Grow(1).Padding(18).Children(func() {
-					ui.Text(c, "左边选一条命令，或者点「新建」加一条。").FontSize(13).TextColor(t.TextMuted)
+					ui.Text(c, "左边选一条命令，或者点「新建」加一条。").FontSize(fsBody).TextColor(t.TextMuted)
 				})
 				return
 			}
 			cmd := &s.cmds[s.cmdSel]
 			ui.Scroll(c).Grow(1).Children(func() {
-				ui.Column(c).Padding(16, 18).Gap(12).Children(func() {
-					formField(c, t, "激活词", "")
-					ui.TextInput(c, &s.cmdAlias).Placeholder("关机, shut, shutdown")
-
-					formField(c, t, "显示名", "")
-					ui.TextInput(c, &cmd.Name).Placeholder("定时关机")
-
-					formField(c, t, "程序", "")
-					ui.TextInput(c, &cmd.Exec).Placeholder(`C:\Users\你\脚本.ps1`)
-
-					formField(c, t, "参数", "")
-					ui.TextArea(c, &s.cmdArgs).Height(110).FontSize(12)
-
-					formField(c, t, "工作目录", "")
-					ui.TextInput(c, &cmd.Dir).Placeholder(`D:\1tools  或  {dir}`)
+				ui.Column(c).Padding(18, 20).Gap(gapBlock).Children(func() {
+					formField(c, t, "激活词", func() {
+						ui.TextInput(c, &s.cmdAlias).Placeholder("关机, shut, shutdown")
+					})
+					formField(c, t, "显示名", func() {
+						ui.TextInput(c, &cmd.Name).Placeholder("定时关机")
+					})
+					formField(c, t, "程序", func() {
+						ui.TextInput(c, &cmd.Exec).Placeholder(`C:\Users\你\脚本.ps1`)
+					})
+					formField(c, t, "参数", func() {
+						ui.TextArea(c, &s.cmdArgs).Height(110).FontSize(fsBody)
+					})
+					formField(c, t, "工作目录", func() {
+						ui.TextInput(c, &cmd.Dir).Placeholder(`D:\1tools  或  {dir}`)
+					})
 
 					ui.Checkbox(c, &cmd.KeepOpen, "执行后不收起面板（开终端这类窗口时勾上）")
 
 					// 实时预览这条到底会执行成什么（含脚本自动包的解释器），省得反复试。
 					prog, pargs := launchSpec(cmd.Exec, splitLines(s.cmdArgs))
 					preview := strings.TrimSpace(prog + " " + strings.Join(pargs, " "))
-					ui.Text(c, "将执行："+preview).FontSize(11).TextColor(t.TextMuted)
+					ui.Text(c, "将执行："+preview).FontSize(fsCaption).TextColor(t.TextMuted)
 
 					if strings.Contains(s.cmdArgs, "%") && !hasAnyNumberPlaceholder(s.cmdArgs) {
-						ui.Text(c, "提示：参数里有 % 但没写 %1…%9 或 %*，那个 % 会被原样传给程序。").FontSize(11).TextColor(t.Warning)
+						ui.Text(c, "提示：参数里有 % 但没写 %1…%9 或 %*，那个 % 会被原样传给程序。").FontSize(fsCaption).TextColor(t.Warning)
 					}
 				})
 			})
@@ -959,13 +1020,14 @@ func (s *settingsWindow) duplicateKeywords() []string {
 	return dup
 }
 
-// formField 是右列每一栏的小标题 + 说明。
-func formField(c *ui.Context, t *ui.Theme, label, desc string) {
-	ui.Column(c).Gap(4).Children(func() {
-		ui.Text(c, label).FontSize(12).Bold()
-		if desc != "" {
-			ui.Text(c, desc).FontSize(11).TextColor(t.TextMuted)
-		}
+// formField 是右列每一栏：小标题、控件紧贴在下，两栏之间才是 gapBlock。
+//
+// 以前标题和控件被同一层 Gap(12) 摊平：标题跟"上一个输入框"一样远，跟"自己的
+// 输入框"也一样远 —— 眼睛读不出哪一行属于哪个标题。现在标题到控件 6，栏与栏 12。
+func formField(c *ui.Context, t *ui.Theme, label string, build func()) {
+	ui.Column(c).Gap(6).Children(func() {
+		ui.Text(c, label).FontSize(fsBody).Bold()
+		build()
 	})
 }
 
@@ -1050,15 +1112,15 @@ func splitKeywords(text string) []string {
 }
 
 func sectionTitle(c *ui.Context, t *ui.Theme, title, desc string) {
-	// Argus 式卡片头：标题一行加粗，说明淡一号挂在下面；有说明时标题下加一条
+	// Argus 式卡片头：标题一行加粗，说明淡一档挂在下面；有说明时标题下加一条
 	// 浅分隔线，把"这段叫什么"和"这段有什么"分开。desc 为空就只留标题。
-	// 标题 15：和卡片正文（13）拉开一档层次，一眼能认出每段的"名头"。
+	// 标题 fsLead：和卡片正文（fsBody）拉开一档层次，一眼能认出每段的"名头"。
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Column(c).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(15).Bold()
+			ui.Text(c, title).FontSize(fsLead).Bold()
 			// desc 为空就整行不画：界面上只留标题，说明文字一律不摆出来。
 			if desc != "" {
-				ui.Text(c, desc).FontSize(11).TextColor(t.TextMuted)
+				ui.Text(c, desc).FontSize(fsCaption).TextColor(t.TextMuted)
 			}
 		})
 		if desc != "" {
@@ -1174,9 +1236,9 @@ func (s *settingsWindow) iconPreview() string {
 
 func sliderRow(c *ui.Context, t *ui.Theme, label string, value *float64) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).Width(230)
+		ui.Text(c, label).FontSize(fsBody).TextColor(t.TextMuted).Width(230)
 		ui.Slider(c, value, 0, 1).Grow(1)
-		ui.Text(c, fmt.Sprintf("%.2f", *value)).FontSize(12).Width(48)
+		ui.Text(c, fmt.Sprintf("%.2f", *value)).FontSize(fsBody).Width(48)
 	})
 }
 
@@ -1185,7 +1247,7 @@ func sliderRow(c *ui.Context, t *ui.Theme, label string, value *float64) {
 // 只影响主面板，不影响设置窗和文件互传窗：那两个是 mygo 的系统玻璃窗口，
 // 形状由系统管；面板是整窗自绘的（见 glass.go / backing.go），因此这三项都能自己调。
 func (s *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Gap(14).Children(func() {
+	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "界面外观", "")
 		// 三项横向并排：它们互不相干、各自只有一句标签，竖着排会白占两行。
 		ui.Row(c).Gap(24).AlignItems(ui.Center).Children(func() {
@@ -1210,7 +1272,7 @@ func (s *settingsWindow) iconSizeRow(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		// 标签只占 110：这一行还要塞下拉、滑杆和读数，跟「排序」那种 150/230 的
 		// 宽标签对齐没意义 —— 挤到边上读数就会被窗口裁掉。
-		ui.Text(c, "图标大小").FontSize(12).TextColor(t.TextMuted).Width(110)
+		ui.Text(c, "图标大小").FontSize(fsBody).TextColor(t.TextMuted).Width(110)
 		ui.Select(c, &sel, iconScaleLabels()).Width(130)
 		// 选台阶直接落到那个倍数；选「自定义」才露出像素输入框。
 		// 选择本身记在 s.iconPreset 里 —— 否则手输一个不在台阶上的值之后，
@@ -1235,9 +1297,9 @@ func (s *settingsWindow) iconSizeRow(c *ui.Context, t *ui.Theme) {
 			// 像素是整数：拖动时按整数落，别让 29.999 这种数流进配置和读数。
 			s.iconPx = math.Round(s.iconPx)
 			s.iconScale = config.ClampIconScale(s.iconPx / base)
-			ui.Text(c, fmt.Sprintf("%.0f 像素", s.iconPx)).FontSize(12).Width(72)
+			ui.Text(c, fmt.Sprintf("%.0f 像素", s.iconPx)).FontSize(fsBody).Width(72)
 		} else {
-			ui.Text(c, s.iconPreview()).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, s.iconPreview()).FontSize(fsCaption).TextColor(t.TextMuted)
 		}
 	})
 }
@@ -1264,19 +1326,19 @@ func toggleSliderRow(c *ui.Context, t *ui.Theme, on *bool, val *float64,
 	ui.Column(c).Gap(6).Children(func() {
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Checkbox(c, on, label)
-			ui.Text(c, hint).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, hint).FontSize(fsCaption).TextColor(t.TextMuted)
 		})
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Slider(c, val, lo, hi).Grow(1)
-			ui.Text(c, show(*val)).FontSize(12).Width(84)
+			ui.Text(c, show(*val)).FontSize(fsBody).Width(84)
 		})
 	})
 }
 
 func labelledTextArea(c *ui.Context, t *ui.Theme, label string, value *string) {
 	ui.Column(c).Grow(1).Gap(6).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
-		ui.TextArea(c, value).Height(110).FontSize(12)
+		ui.Text(c, label).FontSize(fsBody).TextColor(t.TextMuted)
+		ui.TextArea(c, value).Height(110).FontSize(fsBody)
 	})
 }
 

@@ -1,0 +1,130 @@
+package main
+
+import (
+	"fmt"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"baozi/internal/history"
+	"baozi/internal/search"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// 设计审计用的实拍图。设 BAOZI_UI_AUDIT=<目录> 时，一个用例把界面各个画面
+// 全部渲染成 PNG 落到那个目录；不设就什么都不做（跟着别的测试一起跑也不碍事）。
+//
+//	BAOZI_UI_AUDIT=D:/work/baozi/.workbuddy/ui-audit go test ./cmd/baozi -run TestUIAuditShots -count=1
+func TestUIAuditShots(t *testing.T) {
+	dir := os.Getenv("BAOZI_UI_AUDIT")
+	if dir == "" {
+		t.Skip("没设 BAOZI_UI_AUDIT，不出图")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("建审计目录: %v", err)
+	}
+	save := func(name string, tr *ui.Tester) {
+		t.Helper()
+		p := filepath.Join(dir, name+".png")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatalf("建图 %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tr.Image()); err != nil {
+			t.Fatalf("写图 %s: %v", name, err)
+		}
+	}
+
+	// 1. 空面板：首屏没有内容时长什么样。
+	{
+		a := testApp(t)
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-empty", tr)
+	}
+
+	// 2. 首页网格：固定的和常用的混在一起。
+	{
+		a := testApp(t)
+		for _, e := range []history.Entry{
+			{Path: `D:\Games\遗忘之海\game.exe`, Name: "遗忘之海", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\notepad.exe`, Name: "记事本", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\System32\cmd.exe`, Name: "命令提示符", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\System32\mstsc.exe`, Name: "远程桌面连接", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\System32\calc.exe`, Name: "计算器", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\System32\taskmgr.exe`, Name: "任务管理器", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\System32\mspaint.exe`, Name: "画图", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `C:\Windows\regedit.exe`, Name: "注册表编辑器", Kind: history.KindApp, Ext: ".exe", Hint: "应用"},
+			{Path: `D:\work\baozi`, Name: "baozi", Kind: history.KindDir, Hint: `D:\work`},
+		} {
+			a.hist.TouchEntry(e)
+		}
+		if _, ok := a.hist.TogglePin(`D:\Games\遗忘之海\game.exe`); !ok {
+			t.Fatal("固定失败")
+		}
+		a.refilter()
+		stubAllIcons(a)
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-home", tr)
+	}
+
+	// 3. 搜索结果列表：四种类型挨着排，看行高、图标、路径层级。
+	{
+		a := testApp(t)
+		a.offline = true
+		a.query = "zz"
+		a.results = []search.Result{
+			{Item: search.Item{Name: "zz-季度报告.pdf", Path: `D:\docs\zz-季度报告.pdf`, Ext: ".pdf", Kind: search.KindFile, Hint: `D:\docs`}},
+			{Item: search.Item{Name: "zz-work", Path: `D:\work\zz-work`, Kind: search.KindDir, Hint: `D:\work`}},
+			{Item: search.Item{Name: "zz-tools.exe", Path: `D:\1tools\zz-tools.exe`, Ext: ".exe", Kind: search.KindFile, Hint: `D:\1tools`}},
+			{Item: search.Item{Name: "zz-notes.txt", Path: `D:\docs\zz-notes.txt`, Ext: ".txt", Kind: search.KindFile, Hint: `D:\docs`}},
+		}
+		a.choose(0)
+		stubAllIcons(a)
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-search", tr)
+	}
+
+	// 4~7. 设置页各段。切段之后要等平滑滚动走完再截，否则截到的是半路。
+	for _, sec := range []int{secHotkey, secAppearance, secFollow, secRank, secIndex, secCommands, secAbout} {
+		a := testApp(t)
+		s := &settingsWindow{app: a}
+		s.load()
+		tr := ui.NewTester(s.view, 900, 820)
+		tr.Frame()
+		if sec != secHotkey {
+			if err := tr.Click(settingsNavItems[sec]); err != nil {
+				t.Fatalf("点左栏「%s」: %v", settingsNavItems[sec], err)
+			}
+			tr.Advance(600 * time.Millisecond)
+			tr.Frame()
+		}
+		save(fmt.Sprintf("settings-%d-%s", sec, settingsNavItems[sec]), tr)
+	}
+
+	// 8. 右键菜单。
+	{
+		a := testApp(t)
+		a.query = "arch"
+		a.results = []search.Result{{
+			Path: `D:\work\baozi\docs\architecture.md`, Name: "architecture.md",
+			Kind: search.KindFile, Hint: `D:\work\baozi\docs`,
+		}}
+		a.chosen = 0
+		stubAllIcons(a)
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		if err := tr.RightClick("architecture.md"); err != nil {
+			t.Fatalf("右键: %v", err)
+		}
+		tr.Frame()
+		tr.Frame()
+		save("panel-menu", tr)
+	}
+}

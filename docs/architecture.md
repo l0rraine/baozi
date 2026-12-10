@@ -2597,13 +2597,13 @@ Windows 不允许改正在运行的可执行文件，而我们要换的就是自
 计划任务用；正常双击启动不带参数，完全走不到这条分支。两条路共用同一段代码，
 免得只有界面那条会被修好、命令行那条慢慢漂掉。
 
-## mygo 补丁：改了哪十二处，为什么不能放回本项目
+## mygo 补丁：改了哪十三处，为什么不能放回本项目
 
 `go.mod` 里是 `replace github.com/egoist/mygo => ./.patched-mygo`：仓库里放一份
 上游 `v0.8.1` 的源码副本，只参与本项目编译；`go/pkg/mod` 里的上游和 `go.sum`
 都没动，别的项目不受影响。
 
-副本里相对上游只有下面十二处改动。`tools/make-mygo-patch.ps1` 会把它们导成
+副本里相对上游只有下面十三处改动。`tools/make-mygo-patch.ps1` 会把它们导成
 `patches/mygo-v0.8.1.patch`；带 `-Verify` 跑一遍会把这个 patch 应用到一个干净的
 上游副本上，再逐字节比对，确认"文件里写的"就是"实际在编的"。
 
@@ -2621,6 +2621,7 @@ Windows 不允许改正在运行的可执行文件，而我们要换的就是自
 | `ui/frame.go`、`ui/services.go`、`ui/runtime.go`、`ui/window.go`、`content.go` | `FrameNow()`：立刻出帧、不等下一次刷新 | 出帧节拍在 host 的 `PacedSurface` 里；外面只能 `Invalidate`，那正是差一帧的来源 |
 | `ui/headless.go` | 无窗口模式的 `frameNow`，以及 `Tester.Drags()` 计数 | 测试钩子，跟着上面那条走 |
 | `ui/scroll.go` | `ScrollState.SmoothScrolling()`：报告容器的平滑滚动（`ScrollIntoView` 的 glide、滚轮惯性）是否在途 | 那场滚动挂在节点自己的 state 上（`st.wheel`），`ScrollState` 里只看得到 `ScrollTo` 的 `glide`；外部想"滚动期间别动"就没有信号。设置页左栏高亮就是靠它才不会在滚动途中被 scroll spy 一段段抢走 |
+| `ui/number.go` | 加减按钮的纵向内边距从 `Space(1)` 改成 `Space(1.5)`，和 `TextInput` 对齐 | 三段是同一个控件的三个部分，高度得由控件的样式统一决定；外部只能整体缩放，改不了按钮自己那 4px |
 | `ui/widgets.go` | `stylePanel`：`Theme.Background` 透明时浮层底板退回 `t.Surface`；`Select` 选中项改用 `SurfaceHover` | 浮层底板是 `ui` 内部画的；本项目把 `Theme.Background` 设成真透明（圆角四角要露桌面），弹层照着它画就成"能看穿的菜单" |
 
 `FrameNow` 是拖动玻璃时"内容和窗口一起走"的关键：只 `Invalidate` 的话，窗口移动

@@ -406,6 +406,23 @@ index 5260574..4583e0a 100644
  // Advance moves the Tester's clock on by d, running the frames due
  // meanwhile at their times: one each refresh while something moves, and
  // those of After and Painter.After when they come due. An animation of
+diff --git a/ui/number.go b/ui/number.go
+index 603391e..ec5b6d4 100644
+--- a/ui/number.go
++++ b/ui/number.go
+@@ -62,7 +62,11 @@ func coreNumberInput(c *context, value *float64, lo, hi, step float64) *node {
+ 			label string
+ 			delta float64
+ 		}{{"−", -step}, {"+", step}} {
+-			btn := coreButton(c, b.label).Padding(t.Space(1), t.Space(2)).Label(map[bool]string{true: "Increase", false: "Decrease"}[b.delta > 0])
++			// 上下内边距必须和 TextInput 的 Space(1.5) 一样：默认按钮是 (1.5, 3.5)，
++			// 这个控件原来为了收窄改成了 (1, 2)，结果减/加两个方按钮比输入框矮 4px，
++			// 一行里三段的底边怎么都对不齐（截图里一眼就能看出来）。
++			// 只压横向：纵向跟着输入框走，两个按钮才能和框齐平。
++			btn := coreButton(c, b.label).Padding(t.Space(1.5), t.Space(2)).Label(map[bool]string{true: "Increase", false: "Decrease"}[b.delta > 0])
+ 			btn.Disabled(b.delta < 0 && *value <= lo || b.delta > 0 && *value >= hi)
+ 			btn.afterInput(func() {
+ 				if btn.Clicked() {
 diff --git a/ui/runtime.go b/ui/runtime.go
 index 62ec3bd..9b7ea32 100644
 --- a/ui/runtime.go

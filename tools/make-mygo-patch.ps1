@@ -29,6 +29,7 @@ $files = @(
   'internal/windows/window.go',
   'ui/frame.go',
   'ui/headless.go',
+  'ui/number.go',
   'ui/runtime.go',
   'ui/scroll.go',
   'ui/services.go',

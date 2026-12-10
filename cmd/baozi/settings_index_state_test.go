@@ -13,7 +13,7 @@ func TestIndexServiceStateText(t *testing.T) {
 		want                string
 	}{
 		{"心跳新鲜", true, true, true, "运行中（USN 增量维护，主程序无需管理员权限）"},
-		{"已启动但还在建首轮", false, true, true, "已启动，正在建首轮索引（把它跑完就转「运行中」）"},
+		{"已启动但还在建首轮", false, true, true, "已启动，正在建首轮索引（本轮建完自动转「运行中」）"},
 		{"装了没启动", false, false, true, "已安装但未运行"},
 		{"没装", false, false, false, "未安装（用目录扫描，普通权限即可）"},
 	}

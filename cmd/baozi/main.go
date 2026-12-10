@@ -808,7 +808,7 @@ func (a *application) view(c *ui.Context) {
 			if changed {
 				a.refilter()
 			}
-			ui.Text(c, "Baozi").FontSize(11).TextColor(t.TextMuted).
+			ui.Text(c, "Baozi").FontSize(fsCaption).TextColor(t.TextMuted).
 				Padding(5, 10).Radius(9).Background(t.Surface)
 		})
 		ui.Divider(c)
@@ -1016,7 +1016,7 @@ func (a *application) view(c *ui.Context) {
 // 状态必须一眼可辨，否则用户会以为"搜索坏了"。
 func (a *application) regexButton(c *ui.Context) {
 	t := c.Theme()
-	b := ui.Button(c, ".*").FontSize(12).Padding(3, 9).Radius(7).
+	b := ui.Button(c, ".*").FontSize(fsBody).Padding(3, 9).Radius(7).
 		Tooltip("正则模式：只按正则精确匹配文件名，不走拼音与模糊")
 	if a.regexOn {
 		b.TextColor(t.Text).Background(t.Accent.Alpha(0.28)).
@@ -1059,7 +1059,7 @@ func (a *application) homeGrid(c *ui.Context) {
 		// 段标题行的高度也量一下：它带 10/3 的上下内边距，字一换高度就变，
 		// 估出来的数会让"一屏放几行"差出小半行。
 		section := func(title string) {
-			el := ui.Text(c, title).FontSize(11).TextColor(t.TextMuted).
+			el := ui.Text(c, title).FontSize(fsCaption).TextColor(t.TextMuted).
 				Padding(10, 18, 3, 18).Bind(a.homeTitleHandle())
 			if h := el.Bounds().H; h > 0 {
 				a.homeTitleH = h
@@ -1250,7 +1250,7 @@ func (a *application) card(c *ui.Context, i int) {
 				a.resultIcon(c, r, a.cardIcon())
 			})
 			// 名字最多两行：一行放得下就只占一行，超了才往下续第二行。
-			ui.Text(c, wrapName(r.Name, a.cellWidth()-12, 2)).FontSize(12).TextColor(t.Text).
+			ui.Text(c, wrapName(r.Name, a.cellWidth()-12, 2)).FontSize(fsBody).TextColor(t.Text).
 				TextAlign(ui.Center).MaxLines(2).LineHeight(1.2).Tooltip(r.Name)
 		})
 	// 鼠标停在哪张卡上，就等于选中哪张（Enter / 右键 / 底栏都作用在它身上）。
@@ -1331,7 +1331,8 @@ func (a *application) itemMenu(m *ui.Menu, i int) {
 		a.pendingOp, a.pendingIdx = "folder", i
 	}
 	// 拷贝路径：和「打开所在文件夹」同一判据——命令类没有真实路径，灰掉。
-	copyPath := m.Item("拷贝路径").Icon(menuIcons.copy)
+	// 快捷键标在这里：底栏撤掉那枚键帽之后，Ctrl+Shift+C 只剩菜单这一处提示。
+	copyPath := m.Item("拷贝路径").Icon(menuIcons.copy).Shortcut(ui.Ctrl|ui.Shift, ui.KeyC)
 	if !hasContainingFolder(r) {
 		copyPath.Disabled(true)
 	} else if copyPath.Chosen() {
@@ -1388,15 +1389,25 @@ func (a *application) resultList(c *ui.Context) {
 // 结果跟键帽长得一模一样，用户根本看不出那是入口。
 func (a *application) footer(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Padding(9, 18).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.footerText()).FontSize(11).TextColor(t.TextMuted).Grow(1).SingleLine()
-		a.keyCap(c, "Enter", "打开")
-		a.keyCap(c, "Ctrl+Enter", "文件夹")
-		a.keyCap(c, "Ctrl+Shift+C", "复制路径")
-		a.keyCap(c, "Ctrl+K", "固定")
-		a.keyCap(c, "右键", "删除/固定")
-		// 跟键帽之间空开一截，一眼能看出"提示"到这儿结束了，后面是两个入口。
-		ui.Row(c).Width(14).Height(1)
+	// 底栏的宽度是抢出来的：左边"现在会发生什么"，右边四条键帽加两个入口。
+	// 面板能拖到 420 宽，全摆上去的结果是两边互相挤压 —— 键帽断行、状态被截成
+	// 两个字（上一版就是这样）。所以按"最常用、最猜不出来"的顺序分层撤：
+	// 700 以上四条全摆，600~699 撤掉「复制路径」（右键菜单里标着这个键），
+	// 600 以下一条都不摆，只留状态和两个入口。
+	w, _ := a.panelSize()
+	showHints, showCopy := w >= 600, w >= 700
+	ui.Row(c).Padding(9, 18).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, a.footerText()).FontSize(fsCaption).TextColor(t.TextMuted).Grow(1).SingleLine()
+		if showHints {
+			a.keyCap(c, "Enter", "打开")
+			a.keyCap(c, "Ctrl+Enter", "所在文件夹")
+			if showCopy {
+				a.keyCap(c, "Ctrl+Shift+C", "复制路径")
+			}
+			a.keyCap(c, "Ctrl+K", "固定")
+			// 跟键帽之间空开一截，一眼能看出"提示"到这儿结束了，后面是两个入口。
+			ui.Row(c).Width(10).Height(1)
+		}
 		// 入口按钮带图标：文字按钮和键帽（浅灰小块）本来就容易混，加个图形立刻区分开，
 		// 也顺手把"哪个是设置、哪个是互传"从读字变成看图。
 		//
@@ -1410,13 +1421,13 @@ func (a *application) footer(c *ui.Context) {
 		const footerRadius float32 = 8
 		if btn := ui.Button(c, "").Shrink(0).Radius(footerRadius).Children(func() {
 			ui.Image(c, footerIcon(iconGear, t.Text, iconBitmapSize)).Size(16, 16).Shrink(0)
-			ui.Text(c, "设置").FontSize(12)
+			ui.Text(c, "设置").FontSize(fsBody)
 		}); btn.Clicked() {
 			a.openSettings()
 		}
 		if btn := ui.Button(c, "").Shrink(0).Radius(footerRadius).Children(func() {
 			ui.Image(c, footerIcon(iconSwitch, t.Text, iconBitmapSize)).Size(16, 16).Shrink(0)
-			ui.Text(c, "互传").FontSize(12)
+			ui.Text(c, "互传").FontSize(fsBody)
 		}); btn.Clicked() {
 			a.openShare()
 		}
@@ -1444,10 +1455,15 @@ func (a *application) footerText() string {
 
 func (a *application) keyCap(c *ui.Context, key, what string) {
 	t := c.Theme()
-	ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, key).FontSize(10).TextColor(t.TextMuted).
-			Padding(3, 6).Radius(5).Background(t.Surface)
-		ui.Text(c, what).FontSize(10).TextColor(t.TextMuted)
+	// Shrink(0) + NoWrap：这一行右边还有两个按钮，空间不够时 flex 会一路压挤，
+	// 字就被压成两行 —— 截图里"所在文件夹"断成"所在文件/夹"、"Ctrl+Enter"断成
+	// 两截就是这么来的。键帽是一组不可分割的提示，要么整体显示、要么让左边的
+	// 状态文字去截断（它本来就是 Grow(1) + SingleLine）。
+	// 内边距取 (2,5)、组内间距 3：键帽是提示不是按钮，能省下的每一像素都留给状态行。
+	ui.Row(c).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
+		ui.Text(c, key).FontSize(fsCaption).TextColor(t.TextMuted).NoWrap().
+			Padding(2, 5).Radius(5).Background(t.Surface)
+		ui.Text(c, what).FontSize(fsCaption).TextColor(t.TextMuted).NoWrap()
 	})
 }
 
@@ -1471,10 +1487,10 @@ func (a *application) row(c *ui.Context, i int) {
 		Children(func() {
 			a.resultIcon(c, r, a.iconSize())
 			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, r.Name).TextColor(t.Text).FontSize(14).Bold().SingleLine().Tooltip(r.Name)
-				ui.Text(c, r.Hint).FontSize(11).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, r.Name).TextColor(t.Text).FontSize(fsLead).Bold().SingleLine().Tooltip(r.Name)
+				ui.Text(c, r.Hint).FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 			})
-			ui.Text(c, badge(r)).FontSize(10).TextColor(t.TextMuted)
+			ui.Text(c, badge(r)).FontSize(fsCaption).TextColor(t.TextMuted)
 		})
 	// 悬停即选中，和首页卡片一致：鼠标扫过哪一行，Enter 就打开哪一行。
 	a.hoverSelect(row, i)

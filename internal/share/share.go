@@ -88,6 +88,14 @@ type Session struct {
 	fails    int    // 连续输错次数
 	breached bool   // 输错太多，已主动停止
 
+	// ackedNano 是"对方回话说它取完了"的时刻（UnixNano，0 = 没有）。
+	//
+	// 存在的理由：跨网发送时本机也开着这条局域网通道，对方可能从这条路上把东西
+	// 取走，然后它的会话就结束了——而发送方正挂在信令上等"对方进来"。没有这个
+	// 回执，发送方会干等到五分钟超时，比不走局域网还糟。回执只是一次 GET，
+	// 不接受任何内容、不落盘，这条通道依然只有"发"。
+	ackedNano atomic.Int64
+
 	srv *http.Server
 	ln  net.Listener
 
@@ -101,8 +109,22 @@ type Session struct {
 // Start 在随机端口上开始共享。bind 是要绑定的网卡 IPv4（空或 "0.0.0.0" 表示所有网卡），
 // ttl 是链接有效期（<=0 用 DefaultTTL）。
 func Start(bind string, ttl time.Duration) (*Session, error) {
+	return StartWithCode(bind, ttl, "")
+}
+
+// StartWithCode 和 Start 一样，但用调用方指定的短码（空 = 自己生成一个）。
+//
+// 存在的理由只有一个：跨网发送时也要开一条局域网通道，两条通道必须共用同一个码。
+// 接收方只输一次码，先探局域网、探不到才走信令——码不同的话，其中一条永远是死的。
+func StartWithCode(bind string, ttl time.Duration, token string) (*Session, error) {
 	if ttl <= 0 {
 		ttl = DefaultTTL
+	}
+	token = NormalizeCode(token)
+	if token == "" {
+		token = newToken()
+	} else if !Valid(token) {
+		return nil, fmt.Errorf("短码不合法：%q", token)
 	}
 	host := strings.TrimSpace(bind)
 	if host == "0.0.0.0" || host == "::" {
@@ -113,7 +135,7 @@ func Start(bind string, ttl time.Duration) (*Session, error) {
 		return nil, err
 	}
 	s := &Session{
-		token:    newToken(),
+		token:    token,
 		port:     ln.Addr().(*net.TCPAddr).Port,
 		bind:     host,
 		deadline: time.Now().Add(ttl),
@@ -176,7 +198,7 @@ func (s *Session) host() string {
 	return LANIP()
 }
 
-// Token 返回 4 位访问码，供界面单独大字展示。
+// Token 返回访问码（6 位），供界面单独大字展示。
 func (s *Session) Token() string { return s.token }
 
 // Breached 报告是否因为连续输错访问码而主动停止了共享。
@@ -184,6 +206,16 @@ func (s *Session) Breached() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.breached
+}
+
+// AckedAt 是对方最后一次回"我取完了"的时刻（零值 = 还没有人回过）。
+// 跨网发送方靠它判断"对方已经从局域网那条路上拿走了"，不用再挂着等信令。
+func (s *Session) AckedAt() time.Time {
+	n := s.ackedNano.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 // Inbox 已移除：这个服务不收文件，只发。
@@ -314,6 +346,11 @@ func (s *Session) handleIndex(w http.ResponseWriter, r *http.Request) {
 	case rest == "api":
 		// 装了 Baozi 的一方用短码接收时先问这个（见 discover.go 的 Pull）。
 		s.handleAPI(w, r)
+	case rest == "ack":
+		// 对方回话说它取完了。只是记个时刻，叫声"收到"就结束：
+		// 这里没有任何写入通道，也不会因为这一声改共享内容。
+		s.ackedNano.Store(time.Now().UnixNano())
+		writeJSON(w, map[string]bool{"ok": true})
 	case strings.HasPrefix(rest, "ls/"):
 		s.handleList(w, strings.TrimPrefix(rest, "ls/"))
 	case strings.HasPrefix(rest, "f/"):

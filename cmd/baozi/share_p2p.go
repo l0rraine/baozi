@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"baozi/internal/config"
@@ -63,8 +65,22 @@ type netShare struct {
 	text    string
 	gotText string
 
+	// lan 是跨网发送时顺手开的局域网旁路（同一个短码）。
+	//
+	// 两台机器在同一个 WiFi 下是最常见的情形，而这条路上公网信令纯属绕远：
+	// 接收方会先做局域网发现，命中就直接 HTTP 取。信令只留给真的跨网的场景。
+	// 它起不来（端口被占、网卡选错）不影响跨网，字段为 nil 就退回纯信令。
+	lan *share.Session
+
 	cancel context.CancelFunc
 	win    *shareWindow
+
+	// stopped 记"这一轮已经被用户收掉了"。
+	//
+	// 取消是异步的：ctx 被 cancel 之后，后台 goroutine 里阻塞的 Recv 才醒过来，
+	// 醒来看到的错误是 context.Canceled。要是照常走 fail，界面会从"已取消"翻成
+	// 一条红色失败，用户以为是自己点错了。所以取消之后所有失败一律不再上屏。
+	stopped atomic.Bool
 
 	// 下面两个只在视图线程里读写，不跨 goroutine。
 	joinCode  string
@@ -117,9 +133,10 @@ func (n *netShare) paint(force bool) {
 }
 
 func (n *netShare) fail(err error) {
-	if err == nil {
+	if err == nil || n.stopped.Load() {
 		return
 	}
+	n.closeLAN()
 	n.set(func() {
 		n.stage = p2pFailed
 		n.note = err.Error()
@@ -128,10 +145,30 @@ func (n *netShare) fail(err error) {
 }
 
 func (n *netShare) finish(note string) {
+	n.closeLAN()
 	n.set(func() {
 		n.stage = p2pDone
 		n.note = note
 	})
+}
+
+// closeLAN 收掉跨网发送顺手开的局域网旁路。
+// 传完就关：看不见的监听服务不该在用户以为"已经结束"之后还开着。
+func (n *netShare) closeLAN() {
+	n.mu.Lock()
+	lan := n.lan
+	n.lan = nil
+	n.mu.Unlock()
+	if lan != nil {
+		_ = lan.Stop()
+	}
+}
+
+// lanReady 报告局域网旁路是否在跑，供界面说清"同网不用等信令"。
+func (n *netShare) lanReady() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lan != nil
 }
 
 func (n *netShare) onProgress(p p2p.Progress) {
@@ -164,6 +201,7 @@ func (n *netShare) got() string {
 
 // reset 把上一次的痕迹清干净，供"再来一次"用。
 func (n *netShare) reset() {
+	n.closeLAN()
 	n.set(func() {
 		n.stage = p2pIdle
 		n.code = ""
@@ -177,11 +215,48 @@ func (n *netShare) reset() {
 }
 
 func (n *netShare) stop() {
+	n.endRound()
+	n.closeLAN()
+}
+
+// endRound 结束这一轮，并把之后到达的失败静音。
+//
+// 取消和"已经传完"是同一件事从这里走的：后台 goroutine 里阻塞的 Recv 会因为
+// ctx 被 cancel 而返回 context.Canceled，那时候再报一次失败就是自相矛盾。
+func (n *netShare) endRound() {
+	n.stopped.Store(true)
 	n.mu.Lock()
 	cancel := n.cancel
 	n.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+}
+
+// lanSession 读当前这条局域网旁路（可能已被关掉）。
+func (n *netShare) lanSession() *share.Session {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.lan
+}
+
+// watchLAN 盯着局域网旁路上的回执：对方从那条路取完了，这一轮就算结束，
+// 不该再挂在信令上等一个永远不会进来的对端。
+func (n *netShare) watchLAN(ctx context.Context, lan *share.Session) {
+	t := time.NewTicker(300 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if lan.AckedAt().IsZero() || n.stopped.Load() {
+				continue
+			}
+			n.finish("对方已经从局域网里取走了，这次没走跨网")
+			n.endRound()
+			return
+		}
 	}
 }
 
@@ -213,20 +288,50 @@ func (s *shareWindow) startSend() {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	// 码先生成、先上屏：它不依赖信令，用户要能马上看见并念给对方。
+	// 但状态行不能说"等它输进来"——此刻还在握手，说等对方是骗人的。
+	code := p2p.NewCode()
+
+	// 顺手开一条局域网旁路，用同一个码。
+	//
+	// 两台机器在同一个 WiFi 下是最常见的情形：接收方输码后会先做局域网发现，
+	// 命中就直接 HTTP 取，一秒都不用等信令。信令只是"真的不在一个网里"时的兜底。
+	// 起不来不算错（端口被占、网卡选错），跨网那条路本来就不依赖它。
+	lan := s.startLAN(code, items, text)
+
 	n.set(func() {
+		n.stopped.Store(false)
 		n.cancel = cancel
 		n.role = "sender"
-		n.code = p2p.NewCode()
+		n.code = code
 		n.stage = p2pWaiting
-		n.note = "把这 6 位给对方，等它输进来"
+		n.note = "正在连信令服务…"
 		n.prog = p2p.Progress{}
 		n.via = ""
 		n.text = text
 		n.gotText = ""
+		n.lan = lan
 	})
 	n.paint(true)
 
-	go n.send(ctx, base, paths, text, n.code)
+	go n.send(ctx, base, paths, text, code)
+}
+
+// startLAN 给跨网发送起一条局域网旁路。失败返回 nil：跨网不依赖它。
+func (s *shareWindow) startLAN(code string, items []share.Item, text string) *share.Session {
+	ttl := time.Duration(s.ttlMinutes()) * time.Minute
+	sess, err := share.StartWithCode(s.app.cfg.Share.Bind, ttl, code)
+	if err != nil {
+		log.Printf("跨网发送时开局域网旁路失败（不影响跨网）: %v", err)
+		return nil
+	}
+	for _, it := range items {
+		sess.Add(it.Path)
+	}
+	if text != "" {
+		sess.SetText(text)
+	}
+	return sess
 }
 
 // startRecv 是接收方入口：只认一个短码，通道不用选。
@@ -260,6 +365,7 @@ func (s *shareWindow) startRecv() {
 	n := s.net
 	ctx, cancel := context.WithCancel(context.Background())
 	n.set(func() {
+		n.stopped.Store(false)
 		n.cancel = cancel
 		n.role = "receiver"
 		n.code = code
@@ -292,6 +398,11 @@ func (n *netShare) recvAuto(ctx context.Context, code, dir string) {
 			return
 		}
 		if err == nil {
+			// 先回一声"取到了"。发送方可能正挂在信令上等"对方进来"，
+			// 不告诉它一声，它要干等到五分钟超时——局域网明明已经把活干完了。
+			if aerr := share.Ack(ctx, peer, code); aerr != nil {
+				log.Printf("局域网回执没发出去（不影响接收）: %v", aerr)
+			}
 			n.finish(lanDoneNote(paths, n.got() != "", dir))
 			return
 		}
@@ -305,7 +416,7 @@ func (n *netShare) recvAuto(ctx context.Context, code, dir string) {
 		n.set(func() {
 			n.channel = "p2p"
 			n.stage = p2pLinking
-			n.note = "局域网里没找到这个码，改走跨网信令"
+			n.note = "局域网里没找到，正在连跨网信令…"
 		})
 	}
 	n.recvP2P(ctx, code, dir)
@@ -333,12 +444,23 @@ func lanDoneNote(saved []string, gotText bool, dir string) string {
 
 // send 是发送方的整条流水线：等对方 → 出 offer → 收 answer → 传文本和文件。
 func (n *netShare) send(ctx context.Context, base string, paths []string, text, code string) {
+	// 局域网旁路已经开着了：有人在上面取走东西就结束这一轮，别白等信令。
+	if lan := n.lanSession(); lan != nil {
+		go n.watchLAN(ctx, lan)
+	}
+
 	sig, err := p2p.Dial(ctx, base, code, "sender")
 	if err != nil {
 		n.fail(err)
 		return
 	}
 	defer sig.Close()
+
+	// 进了房间才轮到"等对方"。这两句话不能省：握手在慢网络上要十几秒，
+	// 期间状态行一直写"等它输进来"会让人以为对面已经把码敲进去了。
+	n.set(func() {
+		n.note = "短码已就绪，把这 6 位给对方"
+	})
 
 	linkCtx, cancelLink := context.WithTimeout(ctx, linkTimeout)
 	defer cancelLink()
@@ -347,7 +469,7 @@ func (n *netShare) send(ctx context.Context, base string, paths []string, text, 
 	for {
 		m, err := sig.Recv(linkCtx)
 		if err != nil {
-			n.fail(fmt.Errorf("等待对方时连接断了：%w", err))
+			n.fail(waitErr(ctx, linkCtx, err, "没有对方进这个房间"))
 			return
 		}
 		if m.Type == "peer_joined" {
@@ -433,6 +555,10 @@ func (n *netShare) recvP2P(ctx context.Context, code, dir string) {
 	}
 	defer sig.Close()
 
+	n.set(func() {
+		n.note = "已进信令房间，等对方发连接信息"
+	})
+
 	linkCtx, cancelLink := context.WithTimeout(ctx, linkTimeout)
 	defer cancelLink()
 
@@ -440,7 +566,7 @@ func (n *netShare) recvP2P(ctx context.Context, code, dir string) {
 	for {
 		m, err := sig.Recv(linkCtx)
 		if err != nil {
-			n.fail(fmt.Errorf("跨网等对方发连接信息时断了：%w", err))
+			n.fail(waitErr(ctx, linkCtx, err, "没等到对方的连接信息"))
 			return
 		}
 		if m.Type == "offer" {
@@ -569,14 +695,17 @@ func (s *shareWindow) testSignal() {
 		})
 		return
 	}
-	// 先亮"正在测"，再去连。这个顺序不能反：连不上时要等 8 秒超时，
+	// 先亮"正在测"，再去连。这个顺序不能反：连不上时要等十几秒，
 	// 期间界面上必须已经有动静。
+	//
+	// 15 秒不是随便给的：大陆到 Cloudflare 的 TLS 握手实测要 2–13 秒，
+	// 卡 8 秒会把"慢"误判成"不通"，用户就会去改一个本来没问题的地址。
 	s.win.Update(func() {
 		s.signalTest = signalTesting
 		s.signalMsg = "正在测 " + base + " …"
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	start := time.Now()
 	err := p2p.Health(ctx, base)
@@ -628,7 +757,13 @@ func (s *shareWindow) p2pFlow(c *ui.Context, t *ui.Theme, sn netSnap) {
 					s.copyBox(c, t, pageURL, "复制链接", "链接已复制")
 					s.tip(c, t, "手机扫码，或把链接发给对方——浏览器打开就能收，不用装 Baozi", false)
 				}
-				s.tip(c, t, "装了 Baozi 的一方也可以直接输这 6 位短码", true)
+				if s.net.lanReady() {
+					// 这条不是装饰：用户选了"跨网"，多半以为必须过服务器。
+					// 同一 WiFi 下其实是直取本机，说清楚能省掉一半的等待和猜疑。
+					s.tip(c, t, "同一局域网里的设备输这 6 位会直连本机，不经过任何服务器", true)
+				} else {
+					s.tip(c, t, "装了 Baozi 的一方也可以直接输这 6 位短码", true)
+				}
 			})
 		})
 		if len(s.list()) > 0 {
@@ -765,6 +900,22 @@ func sumSize(items []share.Item) int64 {
 		n += it.Size
 	}
 	return n
+}
+
+// waitErr 把"等人"阶段收到的错误翻成人话。
+//
+// 这两个阶段（等对方进房间、等对方发连接信息）最容易超时，而超时被原样抛出来
+// 是一句 "context deadline exceeded"——用户只会以为是网络坏了，反复重启。
+// 实际上九成是短码输错、两边信令地址不同、或者对方压根没点开始。
+func waitErr(outer, link context.Context, err error, what string) error {
+	if errors.Is(link.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("等了 %d 分钟%s：先确认对方输的短码就是这 6 位，再看两边的信令地址是否一样",
+			int(linkTimeout.Minutes()), what)
+	}
+	if outer.Err() != nil {
+		return err // 用户取消：上层已经处理过，别翻译成故障
+	}
+	return fmt.Errorf("%s（%w）", what, err)
 }
 
 // viaLabel 把候选类型翻成人话：direct 是两端打洞直连，relay 是绕了一趟中继。

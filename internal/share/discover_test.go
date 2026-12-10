@@ -75,6 +75,90 @@ func TestDiscoveryAnswersOwnCodeOnly(t *testing.T) {
 	}
 }
 
+// 跨网发送时也要开一条局域网旁路，两条通道必须共用同一个短码。
+// 这条测的就是那个入口：给了码就用这个码，广播问得到，Pull 得走通。
+func TestStartWithCodeUsesGivenCode(t *testing.T) {
+	const want = "kx7m9q"
+
+	src := t.TempDir()
+	file := filepath.Join(src, "via-lan.txt")
+	if err := os.WriteFile(file, []byte("同一个码两条通道"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := StartWithCode("", 0, want)
+	if err != nil {
+		t.Fatalf("StartWithCode: %v", err)
+	}
+	defer s.Stop()
+	s.Add(file)
+
+	if s.Token() != want {
+		t.Fatalf("码没被采用：拿到 %q，期望 %q", s.Token(), want)
+	}
+
+	// 广播问一声：它必须报的是这个码，并且带上真实的 HTTP 端口。
+	if s.udp == nil {
+		t.Skip("发现口没抢到端口（另一个实例开着），跳过广播这一段")
+	}
+	reply, _ := ask(t, want)
+	if reply == "" {
+		t.Fatal("给了码却没应答")
+	}
+	if p, ok := parseTell(reply, want); !ok || p.Port != s.port {
+		t.Fatalf("应答不对：%q（端口应为 %d）", reply, s.port)
+	}
+
+	// 真正的取用：接收方拿着同一个码，从这台机器把文件拉下来。
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dst := t.TempDir()
+	saved, err := Pull(ctx, Peer{IP: "127.0.0.1", Port: s.port}, want, dst, nil, nil)
+	if err != nil {
+		t.Fatalf("Pull: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "via-lan.txt"))
+	if err != nil || string(got) != "同一个码两条通道" {
+		t.Fatalf("文件没落地：%v %q（saved=%v）", err, got, saved)
+	}
+
+	// 码不合法就得当场拒绝，不能悄悄换一个新码——那会让跨网那条路的房间名对不上。
+	if _, err := StartWithCode("", 0, "abc"); err == nil {
+		t.Fatal("不合法短码应当报错")
+	}
+}
+
+// 回执只在码对的时候记一下：跨网发送方靠它判断"对方已经从局域网取走了"。
+// 它也是最容易被误读成"写入通道"的东西，所以要连错码一起测——错码必须进不来。
+func TestAckMarksSession(t *testing.T) {
+	s, err := Start("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+
+	if !s.AckedAt().IsZero() {
+		t.Fatal("还没人回执，时间就已经有了")
+	}
+
+	peer := Peer{IP: "127.0.0.1", Port: s.port}
+	if err := Ack(context.Background(), peer, s.Token()); err != nil {
+		t.Fatalf("回执没送到：%v", err)
+	}
+	if s.AckedAt().IsZero() {
+		t.Fatal("回执到了却没记下来")
+	}
+
+	// 错码：走的是 checkToken，应当 404 并且不记时间。
+	other := "qqqqqq"
+	if other == s.Token() {
+		other = "wwwwww"
+	}
+	if err := Ack(context.Background(), peer, other); err == nil {
+		t.Fatal("错码的回执应当失败")
+	}
+}
+
 // 短码大小写不敏感：手输按了 Shift 也得能对上。
 func TestTokenCaseInsensitive(t *testing.T) {
 	s, err := Start("", 0)

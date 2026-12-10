@@ -188,6 +188,31 @@ func parseTell(msg, want string) (Peer, bool) {
 	return Peer{Port: port}, true
 }
 
+// Ack 告诉持有 code 的那台机器："东西我已经取到了"。
+//
+// 走局域网 HTTP，不经过任何服务器。它唯一的作用是让跨网发送方别在信令上白等：
+// 对方既然已经从局域网取走了，那边还挂着一个"等对方进来"的循环。
+// 本机测试时对方就是自己，这一声也一样有意义。
+func Ack(ctx context.Context, p Peer, code string) error {
+	u := fmt.Sprintf("http://%s/s/%s/ack", p.Addr(), url.PathEscape(code))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	// 局域网内的一个 GET，3 秒足够；挂着不放会让接收方停在"快完成了"上。
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("对方返回 HTTP %d", resp.StatusCode)
+	}
+	// 响应体只有一个 {"ok":true}，读掉即可，不解析。
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<10))
+	return nil
+}
+
 // RemoteItem 是对方列出来的一项。
 type RemoteItem struct {
 	Name string `json:"name"`

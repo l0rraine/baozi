@@ -47,6 +47,14 @@ func TestUIAuditShots(t *testing.T) {
 		save("panel-empty", tr)
 	}
 
+	// 1b. 空面板窄宽：面板能拖到 420，示例行与标题都不许被截断。
+	{
+		a := testApp(t)
+		tr := ui.NewTester(a.view, 420, panelHeight)
+		tr.Frame()
+		save("panel-empty-narrow", tr)
+	}
+
 	// 2. 首页网格：固定的和常用的混在一起。
 	{
 		a := testApp(t)
@@ -89,6 +97,28 @@ func TestUIAuditShots(t *testing.T) {
 		tr := ui.NewTester(a.view, panelWidth, panelHeight)
 		tr.Frame()
 		save("panel-search", tr)
+	}
+
+	// 3b. 搜不到：空态构图（结论 + 怎么办）。
+	{
+		a := testApp(t)
+		a.offline = true
+		a.query = "zzzz-没有这个"
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-nohit", tr)
+	}
+
+	// 3c. 正则写错：错在输入，用 Warning 标出来。
+	{
+		a := testApp(t)
+		a.offline = true
+		a.query = "报告("
+		a.regexOn = true
+		a.patternErr = "missing closing )"
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-badregex", tr)
 	}
 
 	// 4~7. 设置页各段。切段之后要等平滑滚动走完再截，否则截到的是半路。

@@ -1041,6 +1041,41 @@ func (a *application) regexButton(c *ui.Context) {
 	a.refilter()
 }
 
+// emptyHome 是首屏什么都没有时的构图：一枚图标、一句"这里能干什么"，
+// 再列三种输法，最后一句说明这片区域将来会长什么。
+//
+// 空着不是"没东西可放"：第一次打开时用户唯一不知道的就是"能怎么输"。
+// 教三种写法比摆一张插图有用，也比原来那行贴在顶部的灰字像样——那行字
+// 底下留了三百像素的死白，看着像渲染没画完。
+func (a *application) emptyHome(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+		Gap(gapSection).Children(func() {
+		ui.Column(c).Gap(gapRow).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, searchIcon).FontSize(26).TextColor(t.TextMuted)
+			ui.Text(c, "输入关键词，搜文件、应用和命令").FontSize(fsLead).SingleLine()
+		})
+		// 写法示例各占一行：左边一枚和底栏键帽同款的浅底小片，右边说它匹配什么。
+		// 小片给固定宽度，右边那列的左边缘才对齐。末那行说明和示例隔 12 而不是 20：
+		// 它是这组的附注，不是第三个对等的东西。
+		ui.Column(c).Gap(gapBlock).Children(func() {
+			ui.Column(c).Gap(gapRow).Children(func() {
+				sample := func(text, what string) {
+					ui.Row(c).Gap(gapBlock).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, text).FontSize(fsCaption).TextColor(t.TextMuted).
+							Padding(3, 7).Radius(5).Background(t.Surface).
+							Width(56).TextAlign(ui.Center)
+						ui.Text(c, what).FontSize(fsBody).TextColor(t.TextMuted).SingleLine()
+					})
+				}
+				sample("*.log", "通配符按文件名外形找")
+				sample("dbgz", "中文应用名的首字母")
+				sample("画图", "名字直接输，中英文都行")
+			})
+			ui.Text(c, "打开过的项目会留在这片区域").FontSize(fsCaption).TextColor(t.TextMuted)
+		})
+	})
+}
+
 // homeGrid 是空查询时的首页：「最近使用」在上、「已固定」在下两段网格卡片。
 // 顺序照 Pane——常用的贴手，固定的沉底。
 func (a *application) homeGrid(c *ui.Context) {
@@ -1052,8 +1087,7 @@ func (a *application) homeGrid(c *ui.Context) {
 	box := ui.Column(c).Grow(1).Bind(&a.homeBox)
 	box.Children(func() {
 		if len(a.results) == 0 {
-			ui.Text(c, "开始输入以搜索文件和应用；打开过的项目会留在这里").
-				TextColor(t.TextMuted).Padding(20)
+			a.emptyHome(c, t)
 			return
 		}
 		// 段标题行的高度也量一下：它带 10/3 的上下内边距，字一换高度就变，
@@ -1349,31 +1383,53 @@ func hasContainingFolder(r search.Result) bool {
 	return r.Kind != search.KindCommand && r.Path != "" && !strings.HasPrefix(r.Path, "shell:")
 }
 
+// emptyResult 是搜不到东西时的构图：和首页空态同一套——图标、一句结论、
+// 一句"那该怎么办"。四种失败原因各自说清（正则写错、通配写错、正则无命中、
+// 通配无命中），写错的那两种用 Warning 标出来：错的是输入，不是搜索结果。
+func (a *application) emptyResult(c *ui.Context, t *ui.Theme) {
+	title, hint, fg := "没有匹配项", "", t.Text
+	switch {
+	case a.regexOn && a.patternErr != "":
+		title, hint, fg = "正则表达式无效", a.patternErr, t.Warning
+	case a.regexOn:
+		title, hint = "没有文件名命中这个正则", "正则只认文件名的字面，不走拼音和模糊"
+	case search.HasGlob(a.query) && a.patternErr != "":
+		title, hint, fg = "通配模式无效", a.patternErr, t.Warning
+	case search.HasGlob(a.query):
+		title, hint = "没有文件名匹配这个通配模式", "通配符只看文件名，比如 *.log、报告??.docx"
+	default:
+		q := []rune(strings.TrimSpace(a.query))
+		if len(q) > 18 {
+			q = append(q[:18], '…')
+		}
+		title, hint = "没有找到「"+string(q)+"」", "换个短点的关键词，或者试应用中文名的首字母"
+	}
+	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).
+		Gap(gapBlock).Children(func() {
+		ui.Icon(c, searchIcon).FontSize(26).TextColor(t.TextMuted)
+		ui.Text(c, title).FontSize(fsLead).TextColor(fg).SingleLine()
+		if hint != "" {
+			ui.Text(c, hint).FontSize(fsBody).TextColor(t.TextMuted).SingleLine()
+		}
+	})
+}
+
 // resultList 是有查询时的结果列表：单列，行式。
 func (a *application) resultList(c *ui.Context) {
 	t := c.Theme()
+	// 没有结果就整块换成空态，不再往 List 里塞一行灰字：List 的附加子元素是
+	// 绝对定位铺在 0,0 上的，想居中得自己算坐标，还不如把列表整个让出来。
+	// 零条结果时列表本来也没有可滚、可提交的东西，让给空态没有代价。
+	if len(a.results) == 0 {
+		a.emptyResult(c, t)
+		return
+	}
 	// 不把 Selected 交给 List：List 会用整块 accent 填充画选中行，
 	// 我们要的是 Pane 那种「浅色胶囊 + 细边」，选中态由 row 自己画。
 	a.list.Selected = nil
 	a.list.Key = func(i int) any { return a.results[i].Path + a.results[i].Command }
 	a.list.Label = func(i int) string { return a.results[i].Name }
-	list := ui.List(c, &a.list, len(a.results), func(i int) { a.row(c, i) }).Grow(1).Padding(8).Children(func() {
-		if len(a.results) == 0 {
-			switch {
-			case a.regexOn && a.patternErr != "":
-				// 正则写错了要指出来，否则"搜不到"像是功能没生效
-				ui.Text(c, "正则无效："+a.patternErr).TextColor(t.TextMuted).Padding(18)
-			case a.regexOn:
-				ui.Text(c, "没有文件名命中这个正则").TextColor(t.TextMuted).Padding(18)
-			case search.HasGlob(a.query) && a.patternErr != "":
-				ui.Text(c, "通配模式无效："+a.patternErr).TextColor(t.TextMuted).Padding(18)
-			case search.HasGlob(a.query):
-				ui.Text(c, "没有文件名匹配这个通配模式").TextColor(t.TextMuted).Padding(18)
-			default:
-				ui.Text(c, "没有匹配项").TextColor(t.TextMuted).Padding(18)
-			}
-		}
-	})
+	list := ui.List(c, &a.list, len(a.results), func(i int) { a.row(c, i) }).Grow(1).Padding(8)
 	if list.Submitted() {
 		a.open()
 	}

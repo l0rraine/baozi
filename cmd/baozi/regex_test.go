@@ -102,7 +102,7 @@ func TestRegexInvalidPatternReportsError(t *testing.T) {
 	stubAllIcons(a)
 	tr := ui.NewTester(a.view, panelWidth, panelHeight)
 	tr.Frame()
-	if !tr.HasText("正则无效") {
+	if !tr.HasText("正则表达式无效") {
 		t.Fatal("结果区没有提示正则无效")
 	}
 }

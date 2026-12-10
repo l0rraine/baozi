@@ -84,7 +84,7 @@ func TestPanelViewRenders(t *testing.T) {
 	a := testApp(t)
 	tester := ui.NewTester(a.view, panelWidth, panelHeight)
 	tester.Frame()
-	if !tester.HasText("开始输入以搜索文件和应用") {
+	if !tester.HasText("输入关键词，搜文件、应用和命令") {
 		t.Fatal("空状态提示没有渲染出来")
 	}
 }

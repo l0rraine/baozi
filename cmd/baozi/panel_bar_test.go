@@ -3,6 +3,8 @@ package main
 import (
 	"testing"
 
+	"baozi/internal/search"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,7 +70,13 @@ func TestScrollBarPressHit(t *testing.T) {
 func TestResultListRecordsBarRect(t *testing.T) {
 	a := testApp(t)
 	stubAllIcons(a)
+	// 列表页得有结果：零条时现在整块换成空态，列表根本不建，也就没有滚动条。
 	a.query = "pdf"
+	a.results = []search.Result{
+		{Item: search.Item{Name: "a.pdf", Path: `D:\docs\a.pdf`, Ext: ".pdf", Kind: search.KindFile, Hint: `D:\docs`}},
+		{Item: search.Item{Name: "b.pdf", Path: `D:\docs\b.pdf`, Ext: ".pdf", Kind: search.KindFile, Hint: `D:\docs`}},
+	}
+	a.choose(0)
 	tr := ui.NewTester(a.view, panelWidth, panelHeight)
 	tr.Frame() // 第一帧只建列表，Bounds 还没有值
 	tr.Frame() // 这一帧才读到上一帧提交的矩形

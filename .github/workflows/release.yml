@@ -49,22 +49,22 @@ jobs:
           choco install innosetup -y --no-progress
           pwsh tools/build-installer.ps1 -Version "${{ github.ref_name }}"
 
-      # 发布说明就是这次 tag 的提交正文。
+      # 发布说明由 tools/notesgen 从提交正文里抽。
       #
       # 不用 generate_release_notes：这个仓库直接往 main 推提交、不开 PR，GitHub
-      # 只能生成一句 "Full Changelog" 链接。而客户端会把这段正文当"更新日志"
-      # 摆在关于页里、还取第一行当系统通知的正文 —— 那句链接等于什么都没说。
-      # 提交正文本来就是给人读的（改了什么、为什么改），直接拿来用。
+      # 只能生成一句 "Full Changelog" 链接，而客户端会把这段正文当"更新日志"
+      # 摆在关于页里 —— 那句链接等于什么都没说。
+      #
+      # 也不能直接把提交正文当说明：v0.5.9 就是这么干的，Release 正文成了
+      # 538 字节 0 换行的一坨（PowerShell 把多行输出按空格拼成一行），
+      # 内容是给自己看的调试记录。现在约定：提交正文第一条只有 `---` 的行
+      # 上方进 Release，下方留仓库。抽不出来才退回全文。
       - name: notes
         shell: pwsh
         run: |
-          $ver = "${{ github.ref_name }}"
-          $body = git log -1 --pretty=%B
-          if (-not $body) { $body = git tag -l --format="%(contents)" $ver }
-          # 不带 BOM：带了的 UTF-8 会在 GitHub 网页和客户端里冒出一个不可见字符。
-          $utf8 = New-Object System.Text.UTF8Encoding($false)
-          [IO.File]::WriteAllText("$PWD/dist/notes.md", $body, $utf8)
-          Write-Host "发布说明 $($body.Length) 字"
+          go run ./tools/notesgen -o dist/notes.md -tag "${{ github.ref_name }}"
+          if (-not (Test-Path dist/notes.md)) { throw "发布说明没生成" }
+          Get-Content dist/notes.md -TotalCount 3
 
       - name: publish
         uses: softprops/action-gh-release@v2

@@ -288,3 +288,29 @@ func TestAboutHidesChangelogWhenCurrent(t *testing.T) {
 		t.Fatal("已是最新时不该再摆更新日志")
 	}
 }
+
+// 说明里只有一句 Full Changelog 时，不摆一个空标题占位。
+func TestAboutNoChangelogHeadingWithoutNotes(t *testing.T) {
+	old := version.Version
+	version.Version = "v0.5.8"
+	defer func() { version.Version = old }()
+
+	a := testApp(t)
+	a.upd.ok(&update.Release{
+		Tag:    "v0.5.9",
+		ZipURL: "https://example.com/baozi.zip",
+		Notes:  "**Full Changelog**: https://github.com/l0rraine/baozi/compare/v0.5.8...v0.5.9",
+	})
+	s := &settingsWindow{app: a}
+	s.load()
+	tr := ui.NewTester(s.view, 900, 820)
+	tr.Frame()
+	if err := tr.Click(settingsNavItems[secAbout]); err != nil {
+		t.Fatalf("点左栏「关于」失败：%v", err)
+	}
+	tr.Advance(600 * time.Millisecond)
+	tr.Frame()
+	if tr.HasText("更新日志 · v0.5.9") {
+		t.Fatal("只有 Full Changelog 时不该摆更新日志标题")
+	}
+}

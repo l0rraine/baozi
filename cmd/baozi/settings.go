@@ -862,18 +862,19 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 				}
 			})
 			// 更新日志就摆在按钮下面：用户点"下载并更新"之前，最想知道的是
-			// "这一版到底改了什么"。只在真有新版本时出现 —— 已是最新时这块
-			// 全是上一版的内容，白占一屏。
-			if snap.Newer && snap.Notes != "" {
-				ui.Column(c).Gap(gapRow).Children(func() {
-					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			// "这一版到底改了什么"。只在真有新版本、且说明里确实有内容时出现
+			// —— 已是最新时那块全是上一版的内容；说明只有一句 Full Changelog
+			// 时也没东西可看，两种情况都白占一屏。
+			if snap.Newer {
+				if notes := notesPreview(snap.Notes, 12); notes != "" {
+					ui.Column(c).Gap(gapRow).Children(func() {
 						ui.Text(c, "更新日志 · "+snap.Tag).FontSize(fsBody).Bold().Grow(1).SingleLine()
+						// 日志是这一页的正文，不是脚注：用 13 号读得动。
+						// 下方留一档块间距，否则最后一行会贴到"使用代理"那个勾上。
+						ui.Text(c, notes).FontSize(fsBody).
+							TextColor(t.TextMuted).Padding(0, 0, gapBlock, 0)
 					})
-					// 日志是这一页的正文，不是脚注：用 13 号读得动。
-					// 下方留一档块间距，否则最后一行会贴到"使用代理"那个勾上。
-					ui.Text(c, notesPreview(snap.Notes, 12)).FontSize(fsBody).
-						TextColor(t.TextMuted).Padding(0, 0, gapBlock, 0)
-				})
+				}
 			}
 
 			// 代理不写"系统代理/环境变量"这种来源名，只给一个开关和地址：
@@ -928,6 +929,10 @@ func notesPreview(notes string, maxLines int) string {
 		if len(out) == 0 && strings.HasPrefix(line, "#") {
 			continue
 		}
+		// GitHub 自动生成的"Full Changelog: 链接"没有信息量（点进去是一堆 diff）。
+		if isFullChangelogLine(line) {
+			continue
+		}
 		line = strings.TrimSpace(strings.TrimLeft(line, "#"))
 		line = strings.ReplaceAll(line, "**", "")
 		line = strings.ReplaceAll(line, "__", "")
@@ -946,6 +951,15 @@ func notesPreview(notes string, maxLines int) string {
 }
 
 var mdLink = regexp.MustCompile(`\[([^\]]*)\]\([^)]*\)`)
+
+// isFullChangelogLine 认出 GitHub 自动生成的那句 "Full Changelog: <链接>"。
+//
+// 发布说明为空时 GitHub 只给这一句，它对用户没有信息量（点进去是一串 diff），
+// 更新日志和通知正文都该跳过它 —— 跳完两块都是空的，界面就自己收起来。
+func isFullChangelogLine(line string) bool {
+	s := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "*"))
+	return strings.HasPrefix(s, "Full Changelog")
+}
 
 // updateStatusText 把一份更新快照翻译成一句话。
 func updateStatusText(s updateSnapshot) string {

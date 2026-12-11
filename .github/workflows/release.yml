@@ -49,11 +49,28 @@ jobs:
           choco install innosetup -y --no-progress
           pwsh tools/build-installer.ps1 -Version "${{ github.ref_name }}"
 
+      # 发布说明就是这次 tag 的提交正文。
+      #
+      # 不用 generate_release_notes：这个仓库直接往 main 推提交、不开 PR，GitHub
+      # 只能生成一句 "Full Changelog" 链接。而客户端会把这段正文当"更新日志"
+      # 摆在关于页里、还取第一行当系统通知的正文 —— 那句链接等于什么都没说。
+      # 提交正文本来就是给人读的（改了什么、为什么改），直接拿来用。
+      - name: notes
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}"
+          $body = git log -1 --pretty=%B
+          if (-not $body) { $body = git tag -l --format="%(contents)" $ver }
+          # 不带 BOM：带了的 UTF-8 会在 GitHub 网页和客户端里冒出一个不可见字符。
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          [IO.File]::WriteAllText("$PWD/dist/notes.md", $body, $utf8)
+          Write-Host "发布说明 $($body.Length) 字"
+
       - name: publish
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/baozi-*-windows-amd64.zip
             dist/baozi-*-setup.exe
-          generate_release_notes: true
+          body_path: dist/notes.md
           fail_on_unmatched_files: true

@@ -226,7 +226,7 @@ func (a *application) notifyUpdate(rel *update.Release) {
 func notificationBody(rel *update.Release) string {
 	for _, line := range strings.Split(rel.Notes, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, "#") || isFullChangelogLine(line) {
 			continue
 		}
 		line = strings.TrimSpace(strings.TrimLeft(line, "-*•"))

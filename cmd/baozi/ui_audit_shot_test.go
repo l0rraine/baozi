@@ -167,6 +167,44 @@ func TestUIAuditShots(t *testing.T) {
 		version.Version = old
 	}
 
+	// 7c. 面板右上角的版本号 + new。
+	{
+		old := version.Version
+		version.Version = "v0.5.7"
+		a := testApp(t)
+		a.upd.ok(&update.Release{Tag: "v0.5.8", ZipURL: "https://example.com/baozi.zip"})
+		tr := ui.NewTester(a.view, panelWidth, panelHeight)
+		tr.Frame()
+		save("panel-version-new", tr)
+		version.Version = old
+	}
+
+	// 7d. 右下角更新弹窗：有新版本 / 下载中。
+	{
+		old := version.Version
+		version.Version = "v0.5.7"
+		a := testApp(t)
+		a.upd.ok(&update.Release{
+			Tag:    "v0.5.8",
+			ZipURL: "https://example.com/baozi.zip",
+			Notes: "## 改了什么\n\n" +
+				"- 跨网互传不再转圈：信令配对修掉了方向性死锁\n" +
+				"- 同 WiFi 的两台机器改走局域网直取，一秒命中\n" +
+				"- 右上角显示版本号，有新版本时标 new\n" +
+				"- 更新改成右下角弹窗，带下载进度\n",
+		})
+		u := &updateWindow{app: a}
+		tr := ui.NewTester(u.view, updateWinW, updateWinH)
+		tr.Frame()
+		save("update-dialog-newer", tr)
+
+		a.upd.beginInstall()
+		a.setUpdProgressPct("正在下载 v0.5.8… 42%（3.0/7.0 MB）", 42)
+		tr.Frame()
+		save("update-dialog-progress", tr)
+		version.Version = old
+	}
+
 	// 8. 右键菜单。
 	{
 		a := testApp(t)

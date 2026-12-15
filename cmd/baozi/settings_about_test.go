@@ -39,6 +39,10 @@ func TestSettingsAboutSection(t *testing.T) {
 			t.Fatalf("关于页里没找到「%s」", want)
 		}
 	}
+	// 自动下载并安装已经从设置和功能里去掉，不该再出现。
+	if tr.HasText("自动下载并安装") {
+		t.Fatal("关于页里还留着「自动下载并安装」")
+	}
 	// GitHub 地址要原样写出来（用户拿它当入口，不能只写个"项目主页"）。
 	if !tr.HasText("github.com/" + update.Repo) {
 		t.Fatalf("关于页里没有 GitHub 地址 github.com/%s", update.Repo)

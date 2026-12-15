@@ -77,7 +77,7 @@ func handleUpdateFlag(args []string) bool {
 		os.Exit(1)
 	}
 	snap := updateSnapshot{Tag: rel.Tag, PageURL: rel.PageURL, ZipURL: rel.ZipURL, Newer: true}
-	if err := applyUpdate(snap, exe, func(msg string) { log.Printf("更新: %s", msg) }); err != nil {
+	if err := applyUpdate(snap, exe, func(msg string, _ float64) { log.Printf("更新: %s", msg) }); err != nil {
 		writeUpdateLog("安装未开始：%v", err)
 		log.Printf("更新: %v", err)
 		os.Exit(1)

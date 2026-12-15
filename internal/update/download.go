@@ -36,6 +36,13 @@ func Client() *http.Client { return sharedClient }
 // Download 把 url 的内容下载到 dst。先写 .part 再改名：
 // 中途断了不会留下一个"看起来完整"的半个 zip。
 func Download(ctx context.Context, rawurl, dst string) (int64, error) {
+	return DownloadWithProgress(ctx, rawurl, dst, nil)
+}
+
+// DownloadWithProgress 和 Download 一样，另把已下载字节数与总字节数（未知时
+// 为 -1）报给 onProgress。回调按 100ms 节流并保证在结束前至少报一次；
+// onProgress 可以为 nil。
+func DownloadWithProgress(ctx context.Context, rawurl, dst string, onProgress func(done, total int64)) (int64, error) {
 	if rawurl == "" {
 		return 0, errors.New("没有下载地址")
 	}
@@ -60,22 +67,41 @@ func Download(ctx context.Context, rawurl, dst string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	n, copyErr := io.Copy(out, resp.Body)
+	total := resp.ContentLength
+	var done int64
+	last := time.Time{}
+	w := writerFunc(func(p []byte) (int, error) {
+		n, err := out.Write(p)
+		done += int64(n)
+		if onProgress != nil && (last.IsZero() || time.Since(last) >= 100*time.Millisecond) {
+			last = time.Now()
+			onProgress(done, total)
+		}
+		return n, err
+	})
+	_, copyErr := io.Copy(w, resp.Body)
+	if onProgress != nil {
+		onProgress(done, total)
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
 		os.Remove(part)
-		return n, copyErr
+		return done, copyErr
 	}
 	if closeErr != nil {
 		os.Remove(part)
-		return n, closeErr
+		return done, closeErr
 	}
 	if err := os.Rename(part, dst); err != nil {
 		os.Remove(part)
-		return n, err
+		return done, err
 	}
-	return n, nil
+	return done, nil
 }
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // ProxySummary 是给日志/诊断看的一句话：现在实际走的是哪条路。
 // （"关于"页不再显示它 —— 那一页只摆一个"使用代理 地址"的复选框。）

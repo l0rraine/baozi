@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -42,8 +43,10 @@ func ProxyFunc() func(*http.Request) (*url.URL, error) {
 		if !useProxy.Load() {
 			return nil, nil
 		}
-		// 先用 Go 自带的那套（它只看环境变量）。
-		if u, err := http.ProxyFromEnvironment(req); err != nil || u != nil {
+		// 先用环境变量那套（含 NO_PROXY 的匹配规则）。
+		// 不用 http.ProxyFromEnvironment：它把环境变量在进程里只读一次并永久缓存，
+		// 之后用户改了代理环境变量（测试里 t.Setenv 也一样）不会再生效。
+		if u, err := httpproxy.FromEnvironment().ProxyFunc()(req.URL); err != nil || u != nil {
 			return u, err
 		}
 		sys, bypass := readSystemProxy()

@@ -46,10 +46,11 @@ type updateState struct {
 	// 同一个版本会没完没了地弹 —— 提醒一次就够了，用户点过或忽略过都算数。
 	notifiedTag string
 
-	// 下载/覆盖阶段的状态。"关于"页在 installing 时把按钮换成一句进度，
-	// 用户能看见下到哪一步了（下载慢的时候尤其重要）。
+	// 下载/覆盖阶段的状态。"关于"页和右下角更新弹窗在 installing 时把按钮换成
+	// 一句进度（有 Content-Length 时另把百分比摆出来），用户能看见下到哪一步了。
 	installing bool
 	progress   string
+	percent    float64 // 下载百分比 0~100；-1 表示未知/不适用
 }
 
 // updateSnapshot 是给界面读的一帧快照（值拷贝，出了锁就不用再管并发）。
@@ -57,6 +58,8 @@ type updateSnapshot struct {
 	Busy       bool
 	Installing bool
 	Progress   string
+	Percent    float64 // 0~100，-1 表示没有确定进度
+	HasPercent bool
 	Tag        string
 	PageURL    string
 	ZipURL     string
@@ -160,31 +163,13 @@ func (a *application) runUpdateCheck(manual bool) {
 	}
 }
 
-// afterNewVersion 处理"确实有新版"之后该做的两件事：提醒，或者直接装。
+// afterNewVersion 处理"确实有新版"之后该做的事：按配置弹一条提醒。
 //
-// 提醒先做：自动安装会覆盖安装目录并让程序退出，用户至少要看见一句
-// "正在更新到 vX"。安装失败也不会走到这里之外（installUpdate 自己写进度）。
+// 现在**不再自动下载安装**：替换安装目录并重启必须由用户在弹窗里点一下，
+// 自动安装的那条路已经整个去掉了。
 func (a *application) afterNewVersion(rel *update.Release) {
-	notify := a.cfg != nil && a.cfg.UpdateNotify()
-	auto := a.cfg != nil && a.cfg.UpdateAutoInstall()
-
-	if notify {
+	if a.cfg != nil && a.cfg.UpdateNotify() {
 		a.notifyUpdate(rel)
-	}
-
-	if auto {
-		// 已经装了/正在装：不叠加。
-		snap := a.upd.snapshot()
-		if snap.Installing {
-			return
-		}
-		if snap.ZipURL == "" {
-			// 没有 Windows 包时自动更新无从谈起，留给用户点「打开下载页」。
-			log.Printf("更新: %s 没有 Windows 包，跳过自动安装", rel.Tag)
-			return
-		}
-		log.Printf("更新: 自动安装 %s", rel.Tag)
-		a.installUpdate(snap)
 	}
 }
 
@@ -276,6 +261,9 @@ func (a *application) refreshUpdateUI() {
 	if a.settings != nil && a.settings.win != nil {
 		a.settings.win.Update(func() {})
 	}
+	if a.updateWin != nil && a.updateWin.win != nil {
+		a.updateWin.win.Update(func() {})
+	}
 }
 
 // begin 抢到"这一轮归我查"，返回 false 表示已经有人在查了。
@@ -318,7 +306,10 @@ func (s *updateState) snapshot() updateSnapshot {
 	cur := version.Version
 	out := updateSnapshot{
 		Busy: s.busy, Installing: s.installing, Progress: s.progress,
-		Err: s.err, At: s.at, Current: cur,
+		Percent: s.percent, Err: s.err, At: s.at, Current: cur,
+	}
+	if out.Percent >= 0 {
+		out.HasPercent = true
 	}
 	if s.last != nil {
 		out.Tag = s.last.Tag
@@ -339,6 +330,7 @@ func (s *updateState) beginInstall() bool {
 	}
 	s.installing = true
 	s.progress = "准备更新…"
+	s.percent = -1
 	return true
 }
 
@@ -348,13 +340,22 @@ func (s *updateState) endInstall() {
 	s.mu.Unlock()
 }
 
-// setUpdProgress 改一行进度，并请界面重画一帧（"关于"页正开着的话立刻能看到）。
+// setUpdProgress 改一行进度，并请界面重画一帧（"关于"页和右下角弹窗
+// 正开着的话立刻能看到）。
 func (a *application) setUpdProgress(msg string) {
+	a.setUpdProgressPct(msg, -1)
+}
+
+func (a *application) setUpdProgressPct(msg string, pct float64) {
 	a.upd.mu.Lock()
 	a.upd.progress = msg
+	a.upd.percent = pct
 	a.upd.mu.Unlock()
 	if a.settings != nil && a.settings.win != nil {
 		a.settings.win.Update(func() {})
+	}
+	if a.updateWin != nil && a.updateWin.win != nil {
+		a.updateWin.win.Update(func() {})
 	}
 }
 

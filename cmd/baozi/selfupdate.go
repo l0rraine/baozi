@@ -38,7 +38,9 @@ func (a *application) installUpdate(snap updateSnapshot) {
 			a.setUpdProgress("定位自身失败：" + err.Error())
 			return
 		}
-		if err := applyUpdate(snap, exe, a.setUpdProgress); err != nil {
+		if err := applyUpdate(snap, exe, func(msg string, pct float64) {
+			a.setUpdProgressPct(msg, pct)
+		}); err != nil {
 			a.setUpdProgress(err.Error())
 			return
 		}
@@ -53,7 +55,7 @@ func (a *application) installUpdate(snap updateSnapshot) {
 //
 // 和界面完全解耦（只通过 progress 回调报告进度），因为除了"关于"页上的那个按钮，
 // `baozi.exe --update-now` 这条无窗口路径也要走同一套流程 —— 两份实现迟早会漂。
-func applyUpdate(snap updateSnapshot, exe string, progress func(string)) error {
+func applyUpdate(snap updateSnapshot, exe string, progress func(msg string, pct float64)) error {
 	if snap.ZipURL == "" {
 		return fmt.Errorf("安装包里没有 Windows 版本，只能打开下载页")
 	}
@@ -80,11 +82,22 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(string)) error {
 		return fmt.Errorf("建临时目录失败：%v", err)
 	}
 
-	progress("正在下载 " + snap.Tag + "…")
+	progress("正在下载 "+snap.Tag+"…", -1)
 	zipPath := filepath.Join(stage, "update.zip")
 	// 下载给 5 分钟：这个包十来兆，但用户可能正在走代理/慢网。
 	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	n, err := update.Download(dctx, snap.ZipURL, zipPath)
+	n, err := update.DownloadWithProgress(dctx, snap.ZipURL, zipPath, func(done, total int64) {
+		if total > 0 {
+			pct := float64(done) * 100 / float64(total)
+			if pct > 100 {
+				pct = 100
+			}
+			progress(fmt.Sprintf("正在下载 %s… %.0f%%（%.1f/%.1f MB）", snap.Tag, pct,
+				float64(done)/(1<<20), float64(total)/(1<<20)), pct)
+			return
+		}
+		progress(fmt.Sprintf("正在下载 %s… %.1f MB", snap.Tag, float64(done)/(1<<20)), -1)
+	})
 	dcancel()
 	if err != nil {
 		writeUpdateLog("下载失败：%v", err)
@@ -92,7 +105,7 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(string)) error {
 	}
 	writeUpdateLog("下载完成：%d 字节 → %s", n, zipPath)
 
-	progress("正在解压…")
+	progress("正在解压…", -1)
 	if _, err := update.ExtractZip(zipPath, stage); err != nil {
 		writeUpdateLog("解压失败：%v", err)
 		return fmt.Errorf("解压失败：%v", err)
@@ -108,7 +121,7 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(string)) error {
 	}
 	writeUpdateLog("准备覆盖：%s → %s（新版本 %s）", stage, installDir, snap.Tag)
 
-	progress("正在退出并替换文件…")
+	progress("正在退出并替换文件…", -1)
 	// 隐藏窗口、单独一个进程组：脚本要在我们退出之后继续活下去。
 	//
 	// 这里**故意不加** DETACHED_PROCESS：Windows PowerShell 5.1 在"没有控制台"的脱离进程里

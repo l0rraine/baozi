@@ -38,6 +38,7 @@ import (
 	"baozi/internal/pinyin"
 	"baozi/internal/search"
 	"baozi/internal/update"
+	"baozi/internal/version"
 	"baozi/internal/win"
 
 	"github.com/egoist/mygo"
@@ -345,8 +346,9 @@ type application struct {
 	// （表现就是数据目录"删了又回来"）。
 	scanWG sync.WaitGroup
 
-	settings *settingsWindow
-	share    *shareWindow
+	settings  *settingsWindow
+	share     *shareWindow
+	updateWin *updateWindow
 
 	// uninstalling 为 true 表示正在卸载：收尾时不再落盘历史（数据目录马上要整个删掉）。
 	uninstalling atomic.Bool
@@ -808,8 +810,18 @@ func (a *application) view(c *ui.Context) {
 			if changed {
 				a.refilter()
 			}
-			ui.Text(c, "Baozi").FontSize(fsCaption).TextColor(t.TextMuted).
-				Padding(5, 10).Radius(9).Background(t.Surface)
+			// 右上角原来是一块静态的 "Baozi" 字样；现在换成当前版本号，
+			// 有新版本时旁边多一个 new。整块可点：直接打开右下角更新弹窗。
+			if btn := ui.Button(c, "").Shrink(0).Radius(9).Padding(5, 10).Tooltip("查看更新").Children(func() {
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, version.Display()).FontSize(fsCaption).TextColor(t.TextMuted).NoWrap()
+					if a.latestTag() != "" {
+						ui.Text(c, "new").FontSize(fsCaption).Bold().TextColor(t.Accent).NoWrap()
+					}
+				})
+			}); btn.Clicked() {
+				a.openUpdateDialog()
+			}
 		})
 		ui.Divider(c)
 		if home {
@@ -1356,7 +1368,9 @@ func (a *application) itemMenu(m *ui.Menu, i int) {
 			a.pendingOp, a.pendingIdx = "pin", i
 		}
 	}
-	// 命令类结果、shell: 这类没有真实路径，灰掉而不是点了才说"没有文件夹"。
+	// 命令类结果没有真实路径，灰掉而不是点了才说"没有文件夹"。
+	// 应用得先把 shell:AppsFolder\… 还原成真实 exe/文件夹（见 win.ResolveAppPath），
+	// 还原不出来（UWP 包、控制面板、网址快捷方式）才灰。
 	// 和 Ctrl+Enter 是同一个动作，菜单里把快捷键也标出来，省得记两套。
 	folder := m.Item("打开所在文件夹").Icon(menuIcons.folder).Shortcut(ui.Ctrl, ui.KeyEnter)
 	if !hasContainingFolder(r) {
@@ -1364,7 +1378,7 @@ func (a *application) itemMenu(m *ui.Menu, i int) {
 	} else if folder.Chosen() {
 		a.pendingOp, a.pendingIdx = "folder", i
 	}
-	// 拷贝路径：和「打开所在文件夹」同一判据——命令类没有真实路径，灰掉。
+	// 拷贝路径：和「打开所在文件夹」同一判据——没有真实路径就灰掉。
 	// 快捷键标在这里：底栏撤掉那枚键帽之后，Ctrl+Shift+C 只剩菜单这一处提示。
 	copyPath := m.Item("拷贝路径").Icon(menuIcons.copy).Shortcut(ui.Ctrl|ui.Shift, ui.KeyC)
 	if !hasContainingFolder(r) {
@@ -1378,9 +1392,25 @@ func (a *application) itemMenu(m *ui.Menu, i int) {
 	}
 }
 
-// hasContainingFolder 说这一条结果有没有真实的所在文件夹。
+// resultPath 是一条结果对应的真实文件系统路径：文件/目录原样，应用走
+// win.ResolveAppPath 把 shell:AppsFolder\<ID> 还原成 exe，命令类没有路径。
+// 虚拟项（还原不出来的应用、shell: 其它协议）返回空串。
+func resultPath(r search.Result) string {
+	if r.Kind == search.KindCommand {
+		return ""
+	}
+	if r.Kind == search.KindApp {
+		return win.ResolveAppPath(r.Path, r.Name)
+	}
+	if r.Path == "" || strings.HasPrefix(r.Path, "shell:") {
+		return ""
+	}
+	return r.Path
+}
+
+// hasContainingFolder 说这一条结果有没有真实的路径/所在文件夹。
 func hasContainingFolder(r search.Result) bool {
-	return r.Kind != search.KindCommand && r.Path != "" && !strings.HasPrefix(r.Path, "shell:")
+	return resultPath(r) != ""
 }
 
 // emptyResult 是搜不到东西时的构图：和首页空态同一套——图标、一句结论、
@@ -1502,7 +1532,7 @@ func (a *application) footerText() string {
 	// 不抢焦点、也不弹任何东西（检查是后台做的，这里只是把结果念出来）。
 	if tag := a.latestTag(); tag != "" {
 		if a.status == "" {
-			return "有新版本 " + tag + " · 设置 → 关于"
+			return "有新版本 " + tag + " · 点右上角更新"
 		}
 		return a.status + " · 有新版本 " + tag
 	}
@@ -2645,13 +2675,20 @@ func (a *application) openFolderAt(i int) {
 		return
 	}
 	r := a.results[i]
-	if !hasContainingFolder(r) {
+	p := resultPath(r)
+	if p == "" {
 		a.setStatus("这一项没有所在文件夹")
 		return
 	}
-	target := r.Path
+	target := p
 	if r.Kind != search.KindDir {
-		target = filepath.Dir(r.Path)
+		if st, err := os.Stat(p); err != nil || !st.IsDir() {
+			target = filepath.Dir(p)
+		}
+	}
+	if a.offline {
+		a.setStatus("已打开文件夹：" + target)
+		return
 	}
 	if err := mygo.Shell.OpenPath(target); err != nil {
 		a.setStatus("打开文件夹失败：" + err.Error())
@@ -2687,34 +2724,39 @@ func (a *application) copyDir(c *ui.Context) {
 
 // copyPathAt 把第 i 条结果的完整路径放进剪贴板（右键菜单「拷贝路径」）。
 // 和 copyDir 的区别：那里给的是所在目录，这里给的是路径本身——文件给文件全路径，
-// 目录给目录全路径。命令类没有真实路径，菜单里已经灰掉，这里再兜一次底。
+// 目录给目录全路径，应用给还原后的 exe 全路径。没有真实路径的项菜单里已经灰掉。
 func (a *application) copyPathAt(i int) {
 	if i < 0 || i >= len(a.results) {
 		return
 	}
 	r := a.results[i]
-	if r.Path == "" || strings.HasPrefix(r.Path, "shell:") {
+	p := resultPath(r)
+	if p == "" {
 		a.setStatus("这一项没有路径")
 		return
 	}
 	if a.offline {
 		// 测试环境没有剪贴板后端，只更新状态，不去碰它。
-		a.setStatus("已复制路径：" + r.Path)
+		a.setStatus("已复制路径：" + p)
 		return
 	}
-	mygo.Clipboard.WriteText(r.Path)
-	a.setStatus("已复制路径：" + r.Path)
+	mygo.Clipboard.WriteText(p)
+	a.setStatus("已复制路径：" + p)
 }
 
-// dirOf 是一条结果对应的目录：目录给自身，文件给所在目录，虚拟项（shell:）没有目录。
+// dirOf 是一条结果对应的目录：目录给自身，文件给所在目录，应用按还原后的 exe 算。
 func dirOf(r search.Result) string {
-	if r.Path == "" || strings.HasPrefix(r.Path, "shell:") {
+	p := resultPath(r)
+	if p == "" {
 		return ""
 	}
 	if r.Kind == search.KindDir {
-		return r.Path
+		return p
 	}
-	return filepath.Dir(r.Path)
+	if st, err := os.Stat(p); err == nil && st.IsDir() {
+		return p
+	}
+	return filepath.Dir(p)
 }
 
 // entryOf 把一条搜索结果转成历史条目：保留名字、类型、扩展名与提示。
@@ -2973,6 +3015,9 @@ func (a *application) loadApps(initial bool) {
 	}
 	a.apps.Store(&entries)
 	a.appsMTime.Store(startMenuModTime().UnixNano())
+	// 应用右键菜单要把 shell:AppsFolder\<ID> 还原成真实 exe（打开所在文件夹 /
+	// 拷贝路径）。扫描开始菜单快捷方式要几百毫秒，趁着这里已经在后台，先建好索引。
+	win.WarmAppShortcuts()
 	if debugKeys {
 		log.Printf("应用: %d 个", len(entries))
 	}
@@ -3274,6 +3319,9 @@ func (a *application) applyAppearanceNow() {
 		if a.share != nil && a.share.glass != nil {
 			a.share.glass.refreshAppearance()
 		}
+		if a.updateWin != nil && a.updateWin.glass != nil {
+			a.updateWin.glass.refreshAppearance()
+		}
 	})
 }
 
@@ -3496,6 +3544,7 @@ func (a *application) ready() {
 	a.setUpTray()
 	a.settings = newSettingsWindow(a)
 	a.share = newShareWindow(a)
+	a.updateWin = newUpdateWindow(a)
 
 	// 更新检查：起一个 goroutine 就返回。它自己先睡 3 秒再发请求，
 	// 所以"启动"这条路上没有任何一行代码在等网络（见 updatecheck.go）。

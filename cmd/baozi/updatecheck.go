@@ -4,14 +4,12 @@ import (
 	"context"
 	"log"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
 	"baozi/internal/update"
 	"baozi/internal/version"
 
-	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
 )
 
@@ -42,9 +40,9 @@ type updateState struct {
 	err  string          // 最近一次失败的原因（空表示没失败过）
 	at   time.Time       // 最近一次发起检查的时刻
 
-	// notifiedTag 是"已经为哪个版本弹过通知"。每 6 小时查一轮，不加这个的话
-	// 同一个版本会没完没了地弹 —— 提醒一次就够了，用户点过或忽略过都算数。
-	notifiedTag string
+	// shownTag 是"已经为哪个版本自动弹过右下角更新弹窗"。每 6 小时查一轮，
+	// 不加这个的话同一个版本会没完没了地弹窗 —— 自动提醒一次就够了。
+	shownTag string
 
 	// 下载/覆盖阶段的状态。"关于"页和右下角更新弹窗在 installing 时把按钮换成
 	// 一句进度（有 Content-Length 时另把百分比摆出来），用户能看见下到哪一步了。
@@ -163,90 +161,20 @@ func (a *application) runUpdateCheck(manual bool) {
 	}
 }
 
-// afterNewVersion 处理"确实有新版"之后该做的事：按配置弹一条提醒。
+// afterNewVersion 处理"确实有新版"之后该做的事：把右下角更新弹窗自动弹出来。
 //
-// 现在**不再自动下载安装**：替换安装目录并重启必须由用户在弹窗里点一下，
-// 自动安装的那条路已经整个去掉了。
+// 同一个版本只自动弹一次；不再发 Windows 系统通知 —— 右下角弹窗本身就是提醒，
+// 也顺带把更新日志和「立即更新」按钮摆在眼前。自动安装那条路已经去掉：
+// 替换安装目录并重启必须由用户在弹窗里点一下。
 func (a *application) afterNewVersion(rel *update.Release) {
-	if a.cfg != nil && a.cfg.UpdateNotify() {
-		a.notifyUpdate(rel)
-	}
-}
-
-// notifyTag 是更新通知的固定 ID：同一个 ID 再弹一次会替换掉旧的那条，
-// 通知中心里不会堆成一排。点它时按这个前缀认得出来。
-const notifyTag = "baozi-update"
-
-// notifyUpdate 弹一条 Windows 通知。同一个版本只弹一次。
-//
-// 用框架自带的通知（Windows 上就是通知区域气泡，会进通知中心），
-// 不自绘"小卡片"：系统通知的显示位置、免打扰、专注模式都由系统统一管，
-// 自己画一个反而会在全屏游戏/演示时冒出来。
-func (a *application) notifyUpdate(rel *update.Release) {
 	a.upd.mu.Lock()
-	already := a.upd.notifiedTag == rel.Tag
-	a.upd.notifiedTag = rel.Tag
+	already := a.upd.shownTag == rel.Tag
+	a.upd.shownTag = rel.Tag
 	a.upd.mu.Unlock()
-	if already {
+	if already || a.updateWin == nil {
 		return
 	}
-	body := notificationBody(rel)
-	n := mygo.NewNotification(mygo.NotificationOptions{
-		ID:    notifyTag,
-		Title: "Baozi " + rel.Tag + " 可以更新",
-		Body:  body,
-	})
-	if err := n.Show(); err != nil {
-		// 通知被系统关掉不算错误：面板底栏和关于页一样能看到新版本。
-		log.Printf("更新: 弹通知失败（%v）", err)
-		return
-	}
-	log.Printf("更新: 已提醒 %s", rel.Tag)
-}
-
-// notificationBody 把更新说明压成一行，塞进系统通知。
-//
-// 通知正文只有两三行的位置，取第一条有信息量的话就够了（标题行跳过：
-// 通知自己的标题已经写了版本号）；完整说明在关于页里。
-func notificationBody(rel *update.Release) string {
-	for _, line := range strings.Split(rel.Notes, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") || isFullChangelogLine(line) {
-			continue
-		}
-		line = strings.TrimSpace(strings.TrimLeft(line, "-*•"))
-		if line == "" {
-			continue
-		}
-		if r := []rune(line); len(r) > 90 {
-			return string(r[:90]) + "…"
-		}
-		return line
-	}
-	return "点这里查看更新内容，或直接安装。"
-}
-
-// openSettingsAbout 打开设置窗并停在「关于」这一页。
-func (a *application) openSettingsAbout() {
-	if a.settings == nil {
-		return
-	}
-	a.settings.navSel = secAbout
-	a.settings.navPrev = secAbout
-	a.settings.navJump = secAbout
-	a.settings.navTarget = secAbout
-	a.settings.navStill = 0
-	a.settings.navDeadline = time.Now().Add(settingsNavLock)
-	a.settings.show()
-}
-
-// handleNotificationClick 接住系统通知的点击。ID 是 baozi-update 时直接把
-// 设置窗拉到「关于」页 —— 用户点提醒的意思就是"给我看看更新了什么"。
-func (a *application) handleNotificationClick(id string) {
-	if id != notifyTag {
-		return
-	}
-	a.openSettingsAbout()
+	a.updateWin.show()
 }
 
 // refreshUpdateUI 请两块界面各重画一帧。

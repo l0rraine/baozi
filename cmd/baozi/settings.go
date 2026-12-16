@@ -88,9 +88,6 @@ type settingsWindow struct {
 	// 关于页：自动检查更新、发现新版后的提醒。
 	// 检查结果不在这里存 —— 它属于运行时状态，挂在 application.upd 上。
 	autoUpdate bool
-	// notifyUpdate 是发现新版本时要不要弹系统通知。
-	// 自动下载并安装已经去掉：替换安装目录必须由用户在更新弹窗里点一下。
-	notifyUpdate bool
 
 	// 自定义命令：结构化编辑（左列选中哪条，右列就改哪条）。
 	cmds     []config.Command
@@ -240,7 +237,6 @@ func (s *settingsWindow) load() {
 	s.srcTessoa = cfg.PathSourceEnabled(win.SourceTessoa)
 	s.srcArke = cfg.PathSourceEnabled(win.SourceArke)
 	s.autoUpdate = cfg.UpdateAutoCheck()
-	s.notifyUpdate = cfg.UpdateNotify()
 
 	// 自定义命令：编辑器直接改结构化的清单，不再让用户拼竖线。
 	s.cmds = append([]config.Command(nil), cfg.Commands...)
@@ -869,9 +865,8 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 			if res := lastUpdateResult(); res != "" {
 				ui.Text(c, res).FontSize(fsBody).SingleLine()
 			}
-			// 两个开关按"从松到紧"排：查不查 → 要不要吵你。
+			// 发现新版本时直接自动弹右下角更新弹窗，不再另发给系统通知。
 			ui.Checkbox(c, &s.autoUpdate, "自动检查新版本")
-			ui.Checkbox(c, &s.notifyUpdate, "发现新版本时提醒")
 		})
 
 		// 配置文件路径从顶栏搬到这里：它是"关于这个程序"的信息，不是每帧都要念的
@@ -1486,15 +1481,13 @@ func (s *settingsWindow) save() {
 		Tessoa:   boolPtr(s.srcTessoa),
 		Arke:     boolPtr(s.srcArke),
 	}
-	// 关于页：自动检查更新 + 提醒。代理开关已经挪到右下角更新弹窗里，
+	// 关于页：自动检查更新。代理开关已经挪到右下角更新弹窗里，
 	// 这里保留配置里原有的 useProxy 值，别被保存这一步重写回缺省。
-	// 自动下载并安装已从配置里去掉，这里也不再写 autoInstall。
+	// 自动下载并安装和系统通知都已从配置里去掉。
 	auto := s.autoUpdate
-	notify := s.notifyUpdate
 	proxyOn := cfg.UpdatesUseProxy()
 	cfg.Updates = config.Updates{
 		AutoCheck: &auto,
-		Notify:    &notify,
 		UseProxy:  &proxyOn,
 	}
 

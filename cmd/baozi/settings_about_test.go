@@ -34,14 +34,16 @@ func TestSettingsAboutSection(t *testing.T) {
 	}
 	// 这一页只留内容：版本号、GitHub 入口、状态行与按钮、开关。
 	// 灰色标签（"版本""GitHub""更新""网络""上一次"）和括号补充都去掉了。
-	for _, want := range []string{"关于", "立即检查", "自动检查新版本", "发现新版本时提醒"} {
+	for _, want := range []string{"关于", "立即检查", "自动检查新版本"} {
 		if !tr.HasText(want) {
 			t.Fatalf("关于页里没找到「%s」", want)
 		}
 	}
-	// 自动下载并安装已经从设置和功能里去掉，不该再出现。
-	if tr.HasText("自动下载并安装") {
-		t.Fatal("关于页里还留着「自动下载并安装」")
+	// 自动下载并安装、系统通知提醒都已经从设置里去掉，不该再出现。
+	for _, gone := range []string{"自动下载并安装", "发现新版本时提醒"} {
+		if tr.HasText(gone) {
+			t.Fatalf("关于页里还留着「%s」", gone)
+		}
 	}
 	// GitHub 地址要原样写出来（用户拿它当入口，不能只写个"项目主页"）。
 	if !tr.HasText("github.com/" + update.Repo) {

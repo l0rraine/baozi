@@ -1,6 +1,10 @@
 package main
 
 import (
+	"log"
+
+	"baozi/internal/config"
+	"baozi/internal/update"
 	"baozi/internal/version"
 
 	"github.com/egoist/mygo"
@@ -186,6 +190,18 @@ func (u *updateWindow) body(c *ui.Context, t *ui.Theme) {
 			ui.Progress(c, pct)
 		}
 
+		// 代理开关从设置挪到这里：更新走不走代理是"这一次更新"的网络选择，
+		// 摆在更新弹窗里离动作更近；地址每次现读，跟系统/环境变量保持一致。
+		if addr := update.ProxyAddress(); addr != "" {
+			on := update.UseProxy()
+			if u.app.cfg != nil {
+				on = u.app.cfg.UpdatesUseProxy()
+			}
+			if ui.Checkbox(c, &on, "使用代理 "+addr).Changed() {
+				u.setUseProxy(on)
+			}
+		}
+
 		ui.Spacer(c)
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -220,6 +236,21 @@ func (u *updateWindow) body(c *ui.Context, t *ui.Theme) {
 			}
 		})
 	})
+}
+
+// setUseProxy 立刻切换更新代理并写回配置，下次启动仍按这个选择走。
+func (u *updateWindow) setUseProxy(on bool) {
+	update.SetUseProxy(on)
+	if u.app == nil || u.app.cfg == nil {
+		return
+	}
+	u.app.cfg.Updates.UseProxy = &on
+	if u.app.cfgPath == "" {
+		return
+	}
+	if err := config.Save(u.app.cfg, u.app.cfgPath); err != nil {
+		log.Printf("保存代理开关: %v", err)
+	}
 }
 
 // updateDialogStatus 决定弹窗里状态行要不要说话：

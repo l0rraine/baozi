@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"baozi/internal/update"
@@ -76,6 +78,42 @@ func TestUpdateDialogLatestOffersCheck(t *testing.T) {
 	}
 	if tr.HasText("这一版已经装了") {
 		t.Fatal("已是最新时不该摆更新日志")
+	}
+}
+
+// 代理开关现在在右下角更新弹窗里：地址打开时现读，点掉立刻生效并写回配置。
+func TestUpdateDialogProxyCheckbox(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7892")
+	old := update.UseProxy()
+	update.SetUseProxy(true)
+	t.Cleanup(func() { update.SetUseProxy(old) })
+
+	a := testApp(t)
+	u := &updateWindow{app: a}
+	tr := ui.NewTester(u.view, updateWinW, updateWinH)
+	tr.Frame()
+	if !tr.HasText("使用代理 127.0.0.1:7892") {
+		t.Fatalf("更新弹窗里没有代理开关：%v", tr.Texts())
+	}
+	if err := tr.Click("使用代理 127.0.0.1:7892"); err != nil {
+		t.Fatalf("点代理开关失败：%v", err)
+	}
+	tr.Frame()
+	if a.cfg.UpdatesUseProxy() {
+		t.Fatal("点掉后配置里还是开着代理")
+	}
+	if update.UseProxy() {
+		t.Fatal("点掉后没立刻关掉代理")
+	}
+	if got := update.ProxySummary(); got != "直连（已关掉代理）" {
+		t.Fatalf("关掉后还在走代理：%q", got)
+	}
+	raw, err := os.ReadFile(a.cfgPath)
+	if err != nil {
+		t.Fatalf("读回 config.json 失败：%v", err)
+	}
+	if !strings.Contains(string(raw), `"useProxy": false`) {
+		t.Fatalf("config.json 里没落盘 useProxy=false：\n%s", string(raw))
 	}
 }
 

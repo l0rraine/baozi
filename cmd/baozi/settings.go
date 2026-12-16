@@ -91,11 +91,6 @@ type settingsWindow struct {
 	// notifyUpdate 是发现新版本时要不要弹系统通知。
 	// 自动下载并安装已经去掉：替换安装目录必须由用户在更新弹窗里点一下。
 	notifyUpdate bool
-	// useProxy / proxyAddr 是"关于"页那个"使用代理 地址"复选框。
-	// 地址不落盘：每次打开设置（load）都从环境变量/系统代理现读一次，
-	// 所以用户把 Clash 换个端口，下次打开设置就跟上了。
-	useProxy  bool
-	proxyAddr string
 
 	// 自定义命令：结构化编辑（左列选中哪条，右列就改哪条）。
 	cmds     []config.Command
@@ -246,11 +241,6 @@ func (s *settingsWindow) load() {
 	s.srcArke = cfg.PathSourceEnabled(win.SourceArke)
 	s.autoUpdate = cfg.UpdateAutoCheck()
 	s.notifyUpdate = cfg.UpdateNotify()
-	// 代理：开关来自配置，地址来自"现在系统里实际是什么"。load 在每次 show() 时调，
-	// 所以这就是"设置打开时读取"。
-	s.useProxy = cfg.UpdatesUseProxy()
-	s.proxyAddr = update.ProxyAddress()
-	update.SetUseProxy(s.useProxy)
 
 	// 自定义命令：编辑器直接改结构化的清单，不再让用户拼竖线。
 	s.cmds = append([]config.Command(nil), cfg.Commands...)
@@ -869,24 +859,13 @@ func (s *settingsWindow) aboutSection(c *ui.Context, t *ui.Theme) {
 					ui.Column(c).Gap(gapRow).Children(func() {
 						ui.Text(c, "更新日志 · "+snap.Tag).FontSize(fsBody).Bold().Grow(1).SingleLine()
 						// 日志是这一页的正文，不是脚注：用 13 号读得动。
-						// 下方留一档块间距，否则最后一行会贴到"使用代理"那个勾上。
+						// 下方留一档块间距，否则最后一行会贴到下面的开关上。
 						ui.Text(c, notes).FontSize(fsBody).
 							TextColor(t.TextMuted).Padding(0, 0, gapBlock, 0)
 					})
 				}
 			}
 
-			// 代理不写"系统代理/环境变量"这种来源名，只给一个开关和地址：
-			// 用户关心的是"走不走 127.0.0.1:7892"，不是这条地址从哪读到的。
-			if s.proxyAddr != "" {
-				el := ui.Checkbox(c, &s.useProxy, "使用代理 "+s.proxyAddr)
-				if el.Changed() {
-					// 立刻生效：下一次检查/下载就按新开关走，不必等保存。
-					update.SetUseProxy(s.useProxy)
-				}
-			} else {
-				ui.Text(c, "未检测到代理").FontSize(fsBody)
-			}
 			if res := lastUpdateResult(); res != "" {
 				ui.Text(c, res).FontSize(fsBody).SingleLine()
 			}
@@ -1507,12 +1486,12 @@ func (s *settingsWindow) save() {
 		Tessoa:   boolPtr(s.srcTessoa),
 		Arke:     boolPtr(s.srcArke),
 	}
-	// 关于页：自动检查更新 + 提醒 + 用不用代理，都写具体值
-	// （自动检查缺省开，提醒缺省开，代理缺省开）。
+	// 关于页：自动检查更新 + 提醒。代理开关已经挪到右下角更新弹窗里，
+	// 这里保留配置里原有的 useProxy 值，别被保存这一步重写回缺省。
 	// 自动下载并安装已从配置里去掉，这里也不再写 autoInstall。
 	auto := s.autoUpdate
 	notify := s.notifyUpdate
-	proxyOn := s.useProxy
+	proxyOn := cfg.UpdatesUseProxy()
 	cfg.Updates = config.Updates{
 		AutoCheck: &auto,
 		Notify:    &notify,

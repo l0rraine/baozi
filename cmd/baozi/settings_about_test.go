@@ -51,41 +51,10 @@ func TestSettingsAboutSection(t *testing.T) {
 	if !tr.HasText(version.Display()) {
 		t.Fatalf("关于页里没有版本号 %s", version.Display())
 	}
-	for _, gone := range []string{"本地编译，不参与更新比较", "源码、Release 和安装包都在这里", "上一次"} {
+	for _, gone := range []string{"本地编译，不参与更新比较", "源码、Release 和安装包都在这里", "上一次", "使用代理", "未检测到代理"} {
 		if tr.HasText(gone) {
-			t.Fatalf("关于页里还留着灰字「%s」", gone)
+			t.Fatalf("关于页里还留着「%s」", gone)
 		}
-	}
-}
-
-// 「关于」页现在摆一个"使用代理 地址"的复选框；地址在这一页打开时现读，
-// 关掉开关后更新一律直连。
-func TestAboutProxyCheckbox(t *testing.T) {
-	a := testApp(t)
-	s := &settingsWindow{app: a}
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7892")
-	s.load()
-	if s.proxyAddr != "127.0.0.1:7892" {
-		t.Fatalf("打开设置时没读到代理地址：%q", s.proxyAddr)
-	}
-	if !s.useProxy {
-		t.Fatal("缺省应该是勾上的")
-	}
-
-	tr := ui.NewTester(s.view, 900, 820)
-	tr.Frame()
-	_ = tr.Click(settingsNavItems[secAbout])
-	tr.Frame()
-	if !tr.HasText("使用代理 127.0.0.1:7892") {
-		t.Fatal("关于页里没有「使用代理 127.0.0.1:7892」")
-	}
-
-	// 取消勾选立刻生效，并落进配置。
-	s.useProxy = false
-	update.SetUseProxy(false)
-	defer update.SetUseProxy(true)
-	if update.ProxySummary() != "直连（已关掉代理）" {
-		t.Fatalf("关掉后还在走代理：%q", update.ProxySummary())
 	}
 }
 

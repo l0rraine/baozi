@@ -253,18 +253,26 @@ func shortcutAppID(path string) string {
 	}
 	defer comCall(store, 2)
 
-	var pv [4]uintptr // PROPVARIANT（x64 下 24 字节，按 8 字节对齐）
-	if hfailed(comCall(store, 5, uintptr(unsafe.Pointer(&pkeyAppUserModelID)), uintptr(unsafe.Pointer(&pv[0])))) {
+	// PROPVARIANT（x64 下 24 字节）：vt + 3 个保留字段占前 8 字节，联合区从偏移 8 开始。
+	// 指针放进 unsafe.Pointer 字段而不是先存 uintptr 再转回来，避免 vet 报 unsafeptr。
+	var pv struct {
+		vt      uint16
+		res1    uint16
+		res2    uint16
+		res3    uint16
+		val     unsafe.Pointer
+		padding uintptr
+	}
+	if hfailed(comCall(store, 5, uintptr(unsafe.Pointer(&pkeyAppUserModelID)), uintptr(unsafe.Pointer(&pv)))) {
 		return ""
 	}
-	if uint16(pv[0]&0xffff) != 31 { // VT_LPWSTR
+	if pv.vt != 31 { // VT_LPWSTR
 		return ""
 	}
-	ptr := pv[1]
-	if ptr == 0 {
+	if pv.val == nil {
 		return ""
 	}
-	s := windows.UTF16PtrToString((*uint16)(unsafe.Pointer(ptr)))
-	windows.CoTaskMemFree(unsafe.Pointer(ptr))
+	s := windows.UTF16PtrToString((*uint16)(pv.val))
+	windows.CoTaskMemFree(pv.val)
 	return s
 }

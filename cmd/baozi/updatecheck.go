@@ -262,6 +262,7 @@ func (a *application) refreshUpdateUI() {
 		a.settings.win.Update(func() {})
 	}
 	if a.updateWin != nil && a.updateWin.win != nil {
+		a.updateWin.fit()
 		a.updateWin.win.Update(func() {})
 	}
 }
@@ -355,6 +356,7 @@ func (a *application) setUpdProgressPct(msg string, pct float64) {
 		a.settings.win.Update(func() {})
 	}
 	if a.updateWin != nil && a.updateWin.win != nil {
+		a.updateWin.fit()
 		a.updateWin.win.Update(func() {})
 	}
 }

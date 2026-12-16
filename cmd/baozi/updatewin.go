@@ -2,6 +2,8 @@ package main
 
 import (
 	"log"
+	"math"
+	"strings"
 
 	"baozi/internal/config"
 	"baozi/internal/update"
@@ -13,12 +15,17 @@ import (
 
 // 右下角更新弹窗的尺寸（DIP）。
 //
-// 比设置窗小一大截：它只回答"这一版改了什么、要不要现在装"，
-// 摆在任务栏上方不挡正在做的事。
+// 宽度固定，高度按内容算：已是最新时只有三四行，再撑 340 高就是一大块空白；
+// 有更新日志或下载进度时再长高。updateDialogHeight 负责估高度，show/fit 应用。
 const (
-	updateWinW      = 400
-	updateWinH      = 340
-	updateWinMargin = 16
+	updateWinW        = 400
+	updateWinMinH     = 180
+	updateWinMaxH     = 560
+	updateWinMargin   = 16
+	updateDialogPadH  = 64 // 外层 + 内容层各 16 上下内边距
+	updateDialogGap   = 12 // gapBlock
+	updateDialogBtnH  = 31 // 主按钮高度（13px 字 + 6px 上下内边距）
+	updateDialogProgH = 6  // 进度条高度
 )
 
 // updateWindow 是"更新"那个右下角对话框。
@@ -27,9 +34,10 @@ const (
 // 真正动安装目录的按钮只有弹窗下面那一个（installUpdate）。
 // 弹窗自己只读 application.upd 的快照，后台检查/下载推进度时重画一帧。
 type updateWindow struct {
-	app   *application
-	win   *mygo.Window
-	glass *subGlass
+	app    *application
+	win    *mygo.Window
+	glass  *subGlass
+	height int
 }
 
 func newUpdateWindow(a *application) *updateWindow {
@@ -37,7 +45,7 @@ func newUpdateWindow(a *application) *updateWindow {
 	u.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:             "Baozi 更新",
 		Width:             updateWinW,
-		Height:            updateWinH,
+		Height:            updateWinMinH,
 		Hidden:            true,
 		TitleBarStyle:     mygo.TitleBarHidden,
 		HideWindowButtons: true,
@@ -85,6 +93,7 @@ func (a *application) openUpdateDialog() {
 }
 
 func (u *updateWindow) show() {
+	u.fit()
 	u.placeBottomRight()
 	if u.glass != nil {
 		installShadowFollower(u.win, u.glass)
@@ -109,6 +118,22 @@ func (u *updateWindow) hide() {
 	}
 }
 
+// fit 按当前快照算弹窗高度；只在高度变了时改窗口，避免进度刷新每帧都动窗口。
+func (u *updateWindow) fit() {
+	if u.win == nil || u.app == nil {
+		return
+	}
+	h := updateDialogHeight(u.app.upd.snapshot())
+	if h == u.height {
+		return
+	}
+	u.height = h
+	u.win.SetSize(updateWinW, h)
+	if u.win.IsVisible() {
+		u.placeBottomRight()
+	}
+}
+
 // placeBottomRight 把弹窗摆到主显示器工作区的右下角（任务栏上方）。
 func (u *updateWindow) placeBottomRight() {
 	if u.win == nil {
@@ -116,9 +141,86 @@ func (u *updateWindow) placeBottomRight() {
 	}
 	d := mygo.Screen.PrimaryDisplay()
 	wa := d.WorkArea
+	h := u.height
+	if h <= 0 {
+		h = updateWinMinH
+	}
 	x := wa.X + wa.Width - updateWinW - updateWinMargin
-	y := wa.Y + wa.Height - updateWinH - updateWinMargin
+	y := wa.Y + wa.Height - h - updateWinMargin
 	u.win.SetPosition(x, y)
+}
+
+// updateDialogHeight 按快照里有几块内容估弹窗高度。
+//
+// 布局是外层 + 内容层各 16 上下内边距、块间距 gapBlock、块间还有一个吃剩余
+// 空间的 Spacer（它上下各占一个间距）。行高按 mygo 默认 4/3 字号估，另加 2px
+// 向上取整余量。
+func updateDialogHeight(snap updateSnapshot) int {
+	lineBody := float32(fsBody) * 4.0 / 3.0
+	headerH := float32(fsLead)*4.0/3.0 + 4 + float32(fsCaption)*4.0/3.0
+
+	// 与 body() 里的子元素一一对应（Spacer 和底部按钮行另算）。
+	items := []float32{headerH}
+	if snap.Newer {
+		if notes := notesPreview(snap.Notes, 6); notes != "" {
+			items = append(items, 1) // Divider
+			lines := wrappedLineCount(notes, updateWinW-80, fsBody)
+			items = append(items, float32(lines)*lineBody)
+		}
+	}
+	if status := updateDialogStatus(snap); status != "" {
+		items = append(items, lineBody)
+	}
+	if snap.Installing {
+		items = append(items, updateDialogProgH)
+	}
+	if update.ProxyAddress() != "" {
+		items = append(items, lineBody)
+	}
+
+	total := float32(updateDialogPadH) + updateDialogBtnH
+	for _, h := range items {
+		total += h
+	}
+	total += updateDialogGap * float32(len(items)+1) // +1：Spacer 作为子元素多占一个间隔
+	h := int(math.Ceil(float64(total) + 2))
+	if h < updateWinMinH {
+		h = updateWinMinH
+	}
+	if h > updateWinMaxH {
+		h = updateWinMaxH
+	}
+	return h
+}
+
+// wrappedLineCount 粗估一段正文在给定宽度里会折成几行，用来算弹窗高度。
+// 中文字符按一个字号宽、西文按 0.58 个字号宽；够用就好，不追求和排版一字不差。
+func wrappedLineCount(s string, width, fontSize float32) int {
+	total := 0
+	for _, line := range strings.Split(s, "\n") {
+		if line == "" {
+			total++
+			continue
+		}
+		n := 1
+		var used float32
+		for _, r := range line {
+			w := fontSize * 0.58
+			if r >= 0x2E80 {
+				w = fontSize
+			}
+			if used+w > width && used > 0 {
+				n++
+				used = 0
+			}
+			used += w
+		}
+		total += n
+	}
+	if total == 0 {
+		total = 1
+	}
+	return total
 }
 
 func (u *updateWindow) view(c *ui.Context) {

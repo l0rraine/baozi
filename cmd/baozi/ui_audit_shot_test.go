@@ -194,12 +194,23 @@ func TestUIAuditShots(t *testing.T) {
 				"- 更新改成右下角弹窗，带下载进度\n",
 		})
 		u := &updateWindow{app: a}
-		tr := ui.NewTester(u.view, updateWinW, updateWinH)
+		tr := ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 		tr.Frame()
 		save("update-dialog-newer", tr)
 
+		// 已是最新：高度应贴近内容，不留大块空白。
+		version.Version = "v0.5.8"
+		fresh := testApp(t)
+		fresh.upd.ok(&update.Release{Tag: "v0.5.8"})
+		uLatest := &updateWindow{app: fresh}
+		trLatest := ui.NewTester(uLatest.view, updateWinW, updateDialogHeight(fresh.upd.snapshot()))
+		trLatest.Frame()
+		save("update-dialog-latest", trLatest)
+		version.Version = "v0.5.7"
+
 		a.upd.beginInstall()
 		a.setUpdProgressPct("正在下载 v0.5.8… 42%（3.0/7.0 MB）", 42)
+		tr = ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 		tr.Frame()
 		save("update-dialog-progress", tr)
 		version.Version = old

@@ -41,6 +41,32 @@ func TestPanelTopRightShowsVersionAndNewBadge(t *testing.T) {
 	}
 }
 
+// 弹窗高度跟内容走：已是最新时不该还留着 340 高的大块空白，有日志/在下载时再长高。
+func TestUpdateDialogHeightFitsContent(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7892")
+	latest := updateDialogHeight(updateSnapshot{Tag: "v0.5.8"})
+	if latest > 240 {
+		t.Fatalf("已是最新时弹窗还是太高：%d", latest)
+	}
+	newer := updateDialogHeight(updateSnapshot{
+		Tag: "v0.5.9", Newer: true,
+		Notes: "## 改动\n\n- 跨网互传不再转圈\n- 右上角显示版本号\n- 更新改成右下角弹窗\n",
+	})
+	if newer <= latest {
+		t.Fatalf("有新版本和更新日志时应该更高：latest=%d newer=%d", latest, newer)
+	}
+	if newer > updateWinMaxH {
+		t.Fatalf("弹窗高度超过上限：%d", newer)
+	}
+	installing := updateDialogHeight(updateSnapshot{
+		Tag: "v0.5.9", Newer: true, Installing: true,
+		Notes: "## 改动\n\n- 跨网互传不再转圈\n",
+	})
+	if installing <= latest {
+		t.Fatalf("下载中加上进度条应更高：latest=%d installing=%d", latest, installing)
+	}
+}
+
 // 右下角更新弹窗：有新版本时写清版本、更新日志，下面是更新按钮。
 func TestUpdateDialogShowsInfoAndUpdateButton(t *testing.T) {
 	withVersion(t, "v0.5.7")
@@ -51,7 +77,7 @@ func TestUpdateDialogShowsInfoAndUpdateButton(t *testing.T) {
 		Notes:  "## 改动\n\n- 跨网互传不再转圈\n- 设置页多了更新日志\n",
 	})
 	u := &updateWindow{app: a}
-	tr := ui.NewTester(u.view, updateWinW, updateWinH)
+	tr := ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 	tr.Frame()
 	for _, want := range []string{
 		"发现新版本 v0.5.8", "当前版本 v0.5.7", "跨网互传不再转圈", "立即更新", "关闭",
@@ -68,7 +94,7 @@ func TestUpdateDialogLatestOffersCheck(t *testing.T) {
 	a := testApp(t)
 	a.upd.ok(&update.Release{Tag: "v0.5.8", Notes: "## 改动\n- 这一版已经装了"})
 	u := &updateWindow{app: a}
-	tr := ui.NewTester(u.view, updateWinW, updateWinH)
+	tr := ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 	tr.Frame()
 	if !tr.HasText("检查更新") {
 		t.Fatalf("已是最新时应该给「检查更新」：%v", tr.Texts())
@@ -90,7 +116,7 @@ func TestUpdateDialogProxyCheckbox(t *testing.T) {
 
 	a := testApp(t)
 	u := &updateWindow{app: a}
-	tr := ui.NewTester(u.view, updateWinW, updateWinH)
+	tr := ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 	tr.Frame()
 	if !tr.HasText("使用代理 127.0.0.1:7892") {
 		t.Fatalf("更新弹窗里没有代理开关：%v", tr.Texts())
@@ -127,7 +153,7 @@ func TestUpdateDialogShowsDownloadProgress(t *testing.T) {
 	}
 	a.setUpdProgressPct("正在下载 v0.5.8… 42%（3.0/7.0 MB）", 42)
 	u := &updateWindow{app: a}
-	tr := ui.NewTester(u.view, updateWinW, updateWinH)
+	tr := ui.NewTester(u.view, updateWinW, updateDialogHeight(a.upd.snapshot()))
 	tr.Frame()
 	if !tr.HasText("正在下载 v0.5.8… 42%") {
 		t.Fatalf("弹窗没显示下载进度：%v", tr.Texts())

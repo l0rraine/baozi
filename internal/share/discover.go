@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -34,6 +35,9 @@ const (
 func (s *Session) startDiscovery() {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{Port: discoverPort})
 	if err != nil {
+		// 不报错退出（浏览器链接照常能用），但留一条日志：同机开了两个实例
+		// 或者别的程序占了 UDP 端口时，短码发现会静默失效，排查时得看得见。
+		log.Printf("局域网发现口 UDP %d 没起来（短码发现不可用，浏览器链接不受影响）: %v", discoverPort, err)
 		return
 	}
 	s.mu.Lock()
@@ -115,7 +119,10 @@ func Discover(ctx context.Context, code string, timeout time.Duration) ([]Peer, 
 	}
 	defer conn.Close()
 
-	dst := &net.UDPAddr{IP: net.IPv4bcast, Port: discoverPort}
+	// 广播要往每块在用网卡各发一份，不能只发 255.255.255.255：系统对受限广播
+	// 只按路由表挑一块网卡发出去，机器有 VMware / VPN / 双网卡时，另一块网卡上的
+	// 设备永远收不到，表现就是"同一局域网却提示没找到"。
+	targets := broadcastTargets()
 	msg := []byte(discoverAsk + code)
 	deadline := time.Now().Add(timeout)
 
@@ -123,7 +130,9 @@ func Discover(ctx context.Context, code string, timeout time.Duration) ([]Peer, 
 	go func() {
 		for i := 0; i < 4; i++ {
 			_ = conn.SetWriteDeadline(time.Now().Add(300 * time.Millisecond))
-			_, _ = conn.WriteToUDP(msg, dst)
+			for _, ip := range targets {
+				_, _ = conn.WriteToUDP(msg, &net.UDPAddr{IP: ip, Port: discoverPort})
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -149,10 +158,14 @@ func Discover(ctx context.Context, code string, timeout time.Duration) ([]Peer, 
 			return peers, nil
 		}
 		p, ok := parseTell(string(buf[:n]), code)
-		if !ok || seen[p.Addr()] {
+		if !ok {
 			continue
 		}
+		// 回包的源地址就是发送方：IP 从来源报文里取，不信应答里自报的。
 		p.IP = addr.IP.String()
+		if seen[p.Addr()] {
+			continue
+		}
 		seen[p.Addr()] = true
 		peers = append(peers, p)
 		// 同一个码在局域网里只可能有一个发送方，收到就走：不用等满超时，
@@ -163,6 +176,61 @@ func Discover(ctx context.Context, code string, timeout time.Duration) ([]Peer, 
 		return nil, ErrNotFound
 	}
 	return peers, nil
+}
+
+// broadcastTargets 返回这次发现要发的全部广播地址：255.255.255.255 加上
+// 每块在用 IPv4 网卡的子网定向广播（如 192.168.1.255）。
+func broadcastTargets() []net.IP {
+	out := []net.IP{net.IPv4bcast}
+	seen := map[string]bool{net.IPv4bcast.String(): true}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			if b := subnetBroadcast(ipnet); b != nil && !seen[b.String()] {
+				seen[b.String()] = true
+				out = append(out, b)
+			}
+		}
+	}
+	return out
+}
+
+// subnetBroadcast 把 "IP + 掩码" 算成子网定向广播地址；不是 IPv4 就返回 nil。
+func subnetBroadcast(ipnet *net.IPNet) net.IP {
+	ip4 := ipnet.IP.To4()
+	if ip4 == nil || ip4.IsUnspecified() {
+		return nil
+	}
+	mask := ipnet.Mask
+	if len(mask) == net.IPv6len {
+		mask = mask[12:]
+	}
+	if len(mask) != 4 {
+		return nil
+	}
+	// /32（点对点、VPN 虚拟口）没有"子网广播"，算出来的就是它自己，别发。
+	if ones, bits := mask.Size(); bits == 32 && ones >= 31 {
+		return nil
+	}
+	b := make(net.IP, 4)
+	for i := 0; i < 4; i++ {
+		b[i] = ip4[i] | ^mask[i]
+	}
+	return b
 }
 
 // ErrNotFound 表示局域网里没人认这个短码。

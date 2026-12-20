@@ -26,7 +26,7 @@ func TestLoopbackTransferCarriesText(t *testing.T) {
 	var gotPaths []string
 	done := make(chan error, 1)
 	go func() {
-		paths, err := Receive(ctx, answerer.Channel(), t.TempDir(), func(s string) {
+		paths, err := Receive(ctx, answerer, t.TempDir(), func(s string) {
 			gotText = s
 		}, nil)
 		gotPaths = paths
@@ -151,7 +151,7 @@ func TestLoopbackTransferCarriesFiles(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		paths, err := Receive(ctx, answerer.Channel(), dst, nil, nil)
+		paths, err := Receive(ctx, answerer, dst, nil, nil)
 		done <- result{paths, err}
 	}()
 
@@ -271,5 +271,50 @@ func TestWSURLNormalizesBase(t *testing.T) {
 	}
 	if _, err := wsURL("https://x.dev", "abc234", "spy"); err == nil {
 		t.Fatal("非法角色应当报错")
+	}
+}
+
+// 通道一打开就得开始接消息：接收方 WaitOpen 返回后隔了一会儿才调 Receive，
+// 先到的那几帧（文本、清单、头几个数据块）也不能丢。之前 OnMessage 在 Receive
+// 里才注册，pion 看到 handler 为 nil 直接扔，接收端会报"还没收到文件清单
+// 就先来了数据"。
+func TestReceiveBuffersEarlyFrames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	offerer, answerer := newLoopbackPair(t, ctx)
+	defer offerer.Close()
+	defer answerer.Close()
+
+	src := filepath.Join(t.TempDir(), "early.txt")
+	if err := os.WriteFile(src, []byte("早到的内容"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := make(chan error, 1)
+	go func() {
+		sent <- Send(ctx, offerer.Channel(), []string{src}, "早到的文本", nil)
+	}()
+
+	// 模拟 WaitOpen 之后、真正调 Receive 之前的空档：旧实现这段时间到达的帧全丢。
+	time.Sleep(150 * time.Millisecond)
+
+	dst := t.TempDir()
+	var gotText string
+	paths, err := Receive(ctx, answerer, dst, func(s string) { gotText = s }, nil)
+	if err != nil {
+		t.Fatalf("接收失败：%v", err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("发送失败：%v", err)
+	}
+	if gotText != "早到的文本" {
+		t.Fatalf("文本丢了：%q", gotText)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("应当落 1 个文件，实际 %v", paths)
+	}
+	if b, err := os.ReadFile(paths[0]); err != nil || string(b) != "早到的内容" {
+		t.Fatalf("文件内容不对：%v %q", err, b)
 	}
 }

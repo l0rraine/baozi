@@ -334,6 +334,149 @@ func (s *shareWindow) startLAN(code string, items []share.Item, text string) *sh
 	return sess
 }
 
+// startLANBridge 给「局域网方式」的发送顺手连一条后台信令通道，返回收掉它的函数。
+//
+// 为什么局域网发送也要连信令：接收方只有一个短码输入框，流程固定是「先探局域网、
+// 探不到就走跨网信令」。不连信令的话，接收方只要局域网发现没成功（UDP 被防火墙
+// 拦、多网卡广播发歪、不在同一网段），就会进信令房间干等一个永远不会来的 offer，
+// 界面卡在「已进信令房间，等待」直到五分钟超时——用户看到的就是"信令也没走通"。
+// 后台用同一个短码进房间以后，那条统一的接收流程对两种发送方式都成立：
+// 局域网通就走 HTTP 直取，不通就走 WebRTC；纯浏览器接收不会用到这条通道。
+//
+// 只交换一次连接信息，对方没进信令房间时这条连接不碰文件。失败不影响局域网本身。
+func (s *shareWindow) startLANBridge(sess *share.Session) func() {
+	base := strings.TrimSpace(s.signalBase())
+	if base == "" {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go runLANBridge(ctx, base, sess)
+	return cancel
+}
+
+// lanGone 判断这次局域网共享是不是已经结束（到期 / 输错熔断 / 对方从局域网取走）。
+func lanGone(sess *share.Session) bool {
+	return sess.Expired() || sess.Breached() || !sess.AckedAt().IsZero()
+}
+
+func runLANBridge(ctx context.Context, base string, sess *share.Session) {
+	attempts := 0
+	for {
+		if ctx.Err() != nil || lanGone(sess) {
+			return
+		}
+		done, err := bridgeSend(ctx, base, sess)
+		if done || ctx.Err() != nil || lanGone(sess) {
+			return
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("局域网发送的后台信令通道：%v", err)
+		}
+		attempts++
+		delay := 5 * time.Second
+		if attempts >= 2 {
+			delay = 20 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+// bridgeSend 连一次信令：等接收方进房间 → 交换 offer/answer → 把共享内容推过去。
+// done=true 表示已经传完；共享结束（到期/取消/已被局域网取走）按失败返回，由
+// 外层根据 lanGone / ctx 收尾。
+func bridgeSend(ctx context.Context, base string, sess *share.Session) (bool, error) {
+	code := sess.Token()
+	bctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	// 盯着局域网状态：对方从 HTTP 那边取走了、或者链接到期/熔断，就立刻拆掉
+	// 信令连接，不能让后台一直挂着一间空房间。
+	go func() {
+		t := time.NewTicker(300 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-bctx.Done():
+				return
+			case <-t.C:
+				if lanGone(sess) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	sig, err := p2p.Dial(bctx, base, code, "sender")
+	if err != nil {
+		return false, err
+	}
+	defer sig.Close()
+
+	// 等接收方进信令房间。不套 5 分钟死线：链接有效期内对方什么时候来都得接住。
+	for {
+		m, err := sig.Recv(bctx)
+		if err != nil {
+			return false, err
+		}
+		if m.Type == "peer_joined" {
+			break
+		}
+	}
+
+	peer, err := p2p.New(p2p.Options{})
+	if err != nil {
+		return false, err
+	}
+	defer peer.Close()
+
+	offer, err := peer.CreateOffer()
+	if err != nil {
+		return false, err
+	}
+	if err := sig.Send(bctx, p2p.Msg{Type: "offer", SDP: offer}); err != nil {
+		return false, fmt.Errorf("发连接信息失败：%w", err)
+	}
+
+	linkCtx, cancelLink := context.WithTimeout(bctx, linkTimeout)
+	defer cancelLink()
+	for {
+		m, err := sig.Recv(linkCtx)
+		if err != nil {
+			return false, err
+		}
+		switch m.Type {
+		case "answer":
+			if err := peer.AcceptAnswer(m.SDP); err != nil {
+				return false, err
+			}
+		case "peer_left":
+			return false, errors.New("对方中途离开了")
+		default:
+			continue
+		}
+		break
+	}
+	if err := peer.WaitOpen(linkCtx); err != nil {
+		return false, err
+	}
+
+	// 传的那一刻再读清单：共享期间用户还能继续往列表里加东西。
+	items := sess.Items()
+	paths := make([]string, 0, len(items))
+	for _, it := range items {
+		paths = append(paths, it.Path)
+	}
+	if err := p2p.Send(bctx, peer.Channel(), paths, sess.Text(), nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // startRecv 是接收方入口：只认一个短码，通道不用选。
 //
 // 先在同一局域网里问一声有没有人认这个码：有就直接 HTTP 取（最快，也不依赖
@@ -608,7 +751,7 @@ func (n *netShare) recvP2P(ctx context.Context, code, dir string) {
 		n.note = "直连已建立，开始接收"
 	})
 
-	paths, err := p2p.Receive(ctx, peer.Channel(), dir, n.setText, n.onProgress)
+	paths, err := p2p.Receive(ctx, peer, dir, n.setText, n.onProgress)
 	if err != nil {
 		n.fail(fmt.Errorf("跨网接收中断：%w", err))
 		return

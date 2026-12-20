@@ -54,6 +54,16 @@ type Peer struct {
 	openOnce sync.Once
 	failCh   chan error
 	failOnce sync.Once
+
+	// msgs 从通道一建立就开始收消息，Receive 晚一点来也不会丢头几条。
+	// 之前 OnMessage 是在 Receive 里才注册的：接收方 WaitOpen 返回后再挂回调，
+	// 同一局域网里发送方这边立刻把 text/manifest 推出去，先到的控制帧会被
+	// pion 丢掉（handler 为 nil 直接 return），接收端只看到后面的数据块，报
+	// "还没收到文件清单就先来了数据"。
+	msgs chan webrtc.DataChannelMessage
+	// done 在 Close 时关闭：接收方取消后回调可能正堵在 msgs 上，有关闭信号才退得出来。
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
 // New 建一条连接。offer 方和 answer 方都要先调它。
@@ -84,6 +94,8 @@ func New(o Options) (*Peer, error) {
 		cfg:    o,
 		openCh: make(chan struct{}),
 		failCh: make(chan error, 1),
+		msgs:   make(chan webrtc.DataChannelMessage, 256),
+		done:   make(chan struct{}),
 	}
 
 	// answer 方不主动建通道，靠这个回调拿到对面开的那条。
@@ -107,6 +119,14 @@ func (p *Peer) attach(dc *webrtc.DataChannel) {
 	p.mu.Lock()
 	p.dc = dc
 	p.mu.Unlock()
+
+	// 一挂上通道就接消息，不等 Receive 来注册。缓冲 256 帧，接收慢时靠它顶住。
+	dc.OnMessage(func(m webrtc.DataChannelMessage) {
+		select {
+		case p.msgs <- m:
+		case <-p.done:
+		}
+	})
 
 	dc.OnOpen(func() {
 		p.mu.Lock()
@@ -236,6 +256,7 @@ func (p *Peer) Close() error {
 	if p == nil || p.pc == nil {
 		return nil
 	}
+	p.doneOnce.Do(func() { close(p.done) })
 	return p.pc.Close()
 }
 

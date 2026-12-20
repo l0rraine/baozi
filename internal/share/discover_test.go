@@ -326,3 +326,58 @@ func TestDiscoverFindsLiveSession(t *testing.T) {
 	}
 	t.Fatalf("广播回来了，但没有一条指向本机 %d：%v", s.port, peers)
 }
+
+// 子网定向广播按掩码算：/24 的 .255、/16 的 x.y.255.255；/31、/32 与 IPv6 不产。
+func TestSubnetBroadcast(t *testing.T) {
+	cases := []struct {
+		cidr string
+		want string
+	}{
+		{"192.168.1.10/24", "192.168.1.255"},
+		{"10.0.5.7/16", "10.0.255.255"},
+		{"172.16.3.4/12", "172.31.255.255"},
+		{"192.168.1.1/32", ""},
+		{"192.168.1.0/31", ""},
+		{"0.0.0.0/0", ""},
+		{"fe80::1/64", ""},
+	}
+	for _, c := range cases {
+		ip, ipnet, err := net.ParseCIDR(c.cidr)
+		if err != nil {
+			t.Fatalf("ParseCIDR(%s): %v", c.cidr, err)
+		}
+		ipnet.IP = ip
+		got := subnetBroadcast(ipnet)
+		if c.want == "" {
+			if got != nil {
+				t.Fatalf("%s 不该有子网广播，实际 %s", c.cidr, got)
+			}
+			continue
+		}
+		if got == nil || got.String() != c.want {
+			t.Fatalf("%s 的子网广播 = %v，期望 %s", c.cidr, got, c.want)
+		}
+	}
+}
+
+// 发现目标必须不止 255.255.255.255：每块在用 IPv4 网卡各有一个子网广播。
+// 只发受限广播时，系统按默认路由只挑一块网卡发，虚拟网卡/双网卡上的对端收不到。
+func TestBroadcastTargetsCoverSubnets(t *testing.T) {
+	targets := broadcastTargets()
+	if len(targets) == 0 || !targets[0].Equal(net.IPv4bcast) {
+		t.Fatalf("第一项必须是 255.255.255.255，实际 %v", targets)
+	}
+	hasSubnet := false
+	for _, ip := range targets[1:] {
+		if ip.To4() != nil && !ip.Equal(net.IPv4bcast) {
+			hasSubnet = true
+			break
+		}
+	}
+	if !hasSubnet && len(targets) < 2 {
+		t.Skip("这台机器没有可用的非回环 IPv4 网卡")
+	}
+	if len(targets) > 32 {
+		t.Fatalf("广播目标数量异常：%v", targets)
+	}
+}

@@ -55,6 +55,8 @@ type shareWindow struct {
 	copiedAt   time.Time
 	// net 是跨网那一半的状态机，见 share_p2p.go。
 	net *netShare
+	// lanStop 收掉"局域网方式"后台搭的那条信令通道（见 startLANBridge）。
+	lanStop func()
 	// signalInput 是信令地址输入框绑的值；loaded 保证只从配置里灌一次，
 	// 别把用户正在输入的内容冲掉。
 	signalInput  string
@@ -242,11 +244,21 @@ func (s *shareWindow) start() {
 	s.pending = nil
 	s.qrURL = ""
 	s.qr = nil
+	// 同一个短码顺手在信令服务里占个位：装了 Baozi 的接收方局域网发现不通时
+	// 会自动落到跨网那一步，没有这条后台通道它就只能干等。
+	if s.lanStop != nil {
+		s.lanStop()
+	}
+	s.lanStop = s.startLANBridge(sess)
 	s.status = fmt.Sprintf("链接已生成，%s 后自动失效", ttlLabel(s.ttlMinutes()))
 	log.Printf("文件互传已开启: %s（有效期 %s）", sess.URL(), ttlLabel(s.ttlMinutes()))
 }
 
 func (s *shareWindow) stop() {
+	if s.lanStop != nil {
+		s.lanStop()
+		s.lanStop = nil
+	}
 	if s.session == nil {
 		return
 	}
@@ -295,15 +307,30 @@ func (s *shareWindow) view(c *ui.Context) {
 		if s.glass != nil {
 			pw, ph = s.glass.dipSize()
 		}
+		over := false
 		// 内容放进 Overlay，压在底图上面：Absolute 的底图是**后绘制**的（z 序按
 		// 添加顺序定），直接平铺在同一层会把它下面所有内容盖住。
 		ui.Overlay(c, func() {
-			ui.Column(c).Absolute().Left(0).Top(0).Size(pw, ph).
-				Radius(float32(glassClipRadius)).Clip().
-				Children(func() {
-					s.body(c, t)
-				})
+			page := ui.Column(c).Absolute().Left(0).Top(0).Size(pw, ph).
+				Radius(float32(glassClipRadius)).Clip()
+			// 整窗都是拖入落点：从资源管理器拖文件/文件夹进来，等于点了对应的
+			// 「添加文件 / 添加文件夹」。落点必须挂在内容这一层（Overlay 里的
+			// 内容列），挂在外层 Column 上不在命中链里，drop 找不着它。
+			// 先读拖放结果再建子节点，这一帧就能看见新列表。
+			dropped := page.DroppedFiles()
+			over = page.FileDragOver()
+			if len(dropped) > 0 {
+				s.dropPaths(dropped)
+			}
+			page.Children(func() {
+				s.body(c, t)
+			})
 		})
+		if over {
+			ui.Overlay(c, func() {
+				s.dropOverlay(c, t, pw, ph)
+			})
+		}
 	})
 }
 
@@ -494,7 +521,7 @@ func (s *shareWindow) pickBlock(c *ui.Context, t *ui.Theme) {
 				s.itemRow(c, t, it)
 			}
 		default:
-			ui.Text(c, "一次只发一种：挑几个文件、挑一个文件夹，或者发一段文本。").
+			ui.Text(c, "一次只发一种：挑几个文件、挑一个文件夹，或者发一段文本；也可以把文件或文件夹直接拖进窗口。").
 				FontSize(12).TextColor(t.TextMuted)
 		}
 	})
@@ -1241,7 +1268,11 @@ func (s *shareWindow) add(kind int, paths []string) {
 	case added == 0:
 		s.status = "没有新增（可能已在列表里）"
 	default:
-		s.status = fmt.Sprintf("已添加 %d 项，点「生成链接」开始分享", added)
+		if sn := s.netStage(); sn.role == "sender" && sn.stage != p2pIdle {
+			s.status = fmt.Sprintf("已添加 %d 项，点「再来一次」后下一轮带上", added)
+		} else {
+			s.status = fmt.Sprintf("已添加 %d 项，点「%s」开始分享", added, addHint(s.way))
+		}
 	}
 	s.refresh()
 }

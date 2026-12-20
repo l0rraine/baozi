@@ -168,6 +168,17 @@ func Send(ctx context.Context, dc *webrtc.DataChannel, paths []string, text stri
 	if err := dc.SendText(string(raw)); err != nil {
 		return fmt.Errorf("发结束帧失败：%w", err)
 	}
+	// 返回前等发送缓冲排空：调用方（send/桥接）返回后会立刻 Close(peer)，
+	// 压在 SCTP 缓冲里的最后一帧会被一起拆掉，接收端停在"正在接收"等不到 done。
+	// 最多等 5 秒：对端刚好消失时别把整次传输永远挂住，内容已经交出去了。
+	flushBy := time.Now().Add(5 * time.Second)
+	for dc.BufferedAmount() > 0 && time.Now().Before(flushBy) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(ioPoll):
+		}
+	}
 	if onProgress != nil {
 		onProgress(Progress{Done: total, Total: total, Index: len(entries), Files: len(entries)})
 	}
@@ -227,17 +238,10 @@ type frame struct {
 
 // Receive 把对端推来的东西落进 dir。返回落地后的绝对路径。
 // 如果对端还发了文本，onText 会被调一次（文本不落盘，交给界面显示）。
-func Receive(ctx context.Context, dc *webrtc.DataChannel, dir string, onText func(string), onProgress func(Progress)) ([]string, error) {
-	// OnMessage 是回调式的，这里用一条带缓冲的通道把它变成"能 select 的流"。
-	// 缓冲给得比较大：接收慢于发送时，靠它顶住，再靠 SCTP 的流控反压。
-	ch := make(chan frame, 256)
-	dc.OnMessage(func(m webrtc.DataChannelMessage) {
-		select {
-		case ch <- frame{data: m.Data, text: m.IsString}:
-		case <-ctx.Done():
-		}
-	})
-
+//
+// 传 *Peer 而不是通道：消息从通道建立那一刻就得开始接（见 Peer.attach），
+// 到这儿再注册回调会漏掉最早到的控制帧。
+func Receive(ctx context.Context, peer *Peer, dir string, onText func(string), onProgress func(Progress)) ([]string, error) {
 	var (
 		items    []Item
 		outs     []*os.File
@@ -262,7 +266,8 @@ func Receive(ctx context.Context, dc *webrtc.DataChannel, dir string, onText fun
 		select {
 		case <-ctx.Done():
 			return final, ctx.Err()
-		case fr = <-ch:
+		case m := <-peer.msgs:
+			fr = frame{data: m.Data, text: m.IsString}
 		}
 
 		if fr.text {

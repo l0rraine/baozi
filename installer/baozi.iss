@@ -119,11 +119,27 @@ Root: HKCU; \
 Filename: "{app}\baozi-index.exe"; \
   Parameters: "--install"; \
   StatusMsg: "正在安装索引服务…"; Tasks: taskindexservice; Flags: runhidden
+; Windows 防火墙放行 Baozi（仅专用/域网络，公共网络不放）：
+; 文件互传要监听随机 TCP 端口 + 固定 UDP 45917 做短码发现。没有这条规则时
+; Windows 会在首次共享才弹一次询问，用户点了"取消"或没注意就永远被拦——
+; 表现是接收方提示"局域网里没找到"，或者链接手机打不开。安装器本来就是管理员，
+; 在这里一次把程序级规则写好（程序级规则覆盖它监听的任意端口，TCP/UDP 都算）。
+; 先删后加，避免覆盖安装反复叠加同名规则。
+Filename: "{sys}\netsh.exe"; \
+  Parameters: "advfirewall firewall delete rule name=""Baozi 文件互传"""; \
+  Flags: runhidden
+Filename: "{sys}\netsh.exe"; \
+  Parameters: "advfirewall firewall add rule name=""Baozi 文件互传"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes profile=private,domain"; \
+  StatusMsg: "正在放行 Windows 防火墙…"; Flags: runhidden
 ; 装完立即启动一次（不想启动取消勾选即可）
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
   Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+; 卸掉安装时加的防火墙放行规则（规则不存在时 netsh 返回非 0，忽略即可）。
+Filename: "{sys}\netsh.exe"; \
+  Parameters: "advfirewall firewall delete rule name=""Baozi 文件互传"""; \
+  RunOnceId: "BaoziFirewallCleanup"; Flags: runhidden
 ; 停索引服务 + 删用户数据目录（%LOCALAPPDATA%\Baozi）。
 ; 安装器提权运行，子进程继承管理员令牌，这一步不会弹 UAC。
 ; RunOnceId 保证卸载重试时不重复执行。

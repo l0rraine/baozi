@@ -20,6 +20,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 网页接收测试
+        run: node --test signal/receiver.test.mjs
+
+      - name: 无桌面回归测试
+        shell: pwsh
+        run: ./tools/test-headless.ps1
+
       - name: build
         shell: pwsh
         run: |

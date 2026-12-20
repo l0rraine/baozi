@@ -3,6 +3,7 @@ package history
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -253,5 +254,52 @@ func TestPinSurvivesReload(t *testing.T) {
 	}
 	if s2.Count("third") != 0 {
 		t.Fatal("次数最低的普通项应被淘汰")
+	}
+}
+
+func TestFlushRetriesFailedWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	h, err := Open(path, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Touch("test")
+	if err := os.Mkdir(path+".tmp", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if h.Flush() == nil {
+		t.Fatal("expected write failure")
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Open(path, 100, 0)
+	if err != nil || got.Count("test") != 1 {
+		t.Fatalf("retry lost history: %v", err)
+	}
+}
+
+func TestConcurrentFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.json")
+	h, err := Open(path, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			h.Touch("item")
+			if err := h.Flush(); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	saved, err := Open(path, 100, 0)
+	if err != nil || saved.Count("item") != 12 {
+		t.Fatalf("lost concurrent changes: %v", err)
 	}
 }

@@ -9,12 +9,10 @@ on:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
-      - 'signal/**'
   pull_request:
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
-      - 'signal/**'
   workflow_dispatch:
 
 concurrency:
@@ -48,17 +46,15 @@ jobs:
       - name: go vet
         run: go vet ./cmd/... ./internal/...
 
-      # 只跑不依赖桌面的包：搜索、拼音、历史、索引、互传（局域网）、P2P 协议。
-      - name: go test（纯逻辑包）
-        run: >
-          go test -count=1 -timeout 240s
-          ./internal/config
-          ./internal/history
-          ./internal/index
-          ./internal/pinyin
-          ./internal/search
-          ./internal/share
-          ./internal/p2p
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: 网页接收测试
+        run: node --test signal/receiver.test.mjs
+
+      - name: 无桌面回归测试
+        shell: pwsh
+        run: ./tools/test-headless.ps1
 
       - name: build
         shell: pwsh

@@ -36,7 +36,7 @@ func TestLoopbackTransferCarriesText(t *testing.T) {
 	// 让接收端先把 OnMessage 注册好，再开始发。
 	time.Sleep(100 * time.Millisecond)
 
-	if err := Send(ctx, offerer.Channel(), nil, want, nil); err != nil {
+	if err := Send(ctx, offerer, nil, want, nil); err != nil {
 		t.Fatalf("发送失败：%v", err)
 	}
 	select {
@@ -158,7 +158,7 @@ func TestLoopbackTransferCarriesFiles(t *testing.T) {
 	// 让接收端先把 OnMessage 注册好，再开始发。
 	time.Sleep(100 * time.Millisecond)
 
-	if err := Send(ctx, offerer.Channel(), []string{src}, "", nil); err != nil {
+	if err := Send(ctx, offerer, []string{src}, "", nil); err != nil {
 		t.Fatalf("发送失败：%v", err)
 	}
 
@@ -293,7 +293,7 @@ func TestReceiveBuffersEarlyFrames(t *testing.T) {
 
 	sent := make(chan error, 1)
 	go func() {
-		sent <- Send(ctx, offerer.Channel(), []string{src}, "早到的文本", nil)
+		sent <- Send(ctx, offerer, []string{src}, "早到的文本", nil)
 	}()
 
 	// 模拟 WaitOpen 之后、真正调 Receive 之前的空档：旧实现这段时间到达的帧全丢。

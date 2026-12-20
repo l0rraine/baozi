@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -15,11 +16,12 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// 传输协议刻意做得极简，只有三种帧：
+// 传输协议刻意做得极简，包含以下帧：
 //
 //  1. 文本 {"type":"manifest","items":[{"path":"相对路径","size":字节}]}
 //  2. 二进制 [4 字节文件序号][数据块]        —— 靠有序通道保证顺序，所以不用带偏移
-//  3. 文本 {"type":"done","total":字节}
+//  3. 文本 {"type":"done","total":字节,"ack":true}
+//  4. 接收端核对并保存后回复 {"type":"received","total":字节}
 //
 // 不带校验和：SCTP 自己就是可靠有序传输，链路层的校验已经管到字节级。
 const (
@@ -43,6 +45,7 @@ type manifestMsg struct {
 }
 
 type doneMsg struct {
+	Ack   bool   `json:"ack,omitempty"`
 	Type  string `json:"type"`
 	Total int64  `json:"total"`
 }
@@ -114,7 +117,8 @@ func collect(paths []string) ([]entry, error) {
 
 // Send 把 paths（文件或文件夹）和一段可选文本推到对端。
 // 文本先走：它小、先到手就能早一点复制出去，也是"只发一段话"时的全部内容。
-func Send(ctx context.Context, dc *webrtc.DataChannel, paths []string, text string, onProgress func(Progress)) error {
+func Send(ctx context.Context, peer *Peer, paths []string, text string, onProgress func(Progress)) error {
+	dc := peer.Channel()
 	entries, err := collect(paths)
 	if err != nil {
 		return err
@@ -164,20 +168,23 @@ func Send(ctx context.Context, dc *webrtc.DataChannel, paths []string, text stri
 		}
 	}
 
-	raw, _ = json.Marshal(doneMsg{Type: "done", Total: total})
+	raw, _ = json.Marshal(doneMsg{Type: "done", Total: total, Ack: true})
 	if err := dc.SendText(string(raw)); err != nil {
 		return fmt.Errorf("发结束帧失败：%w", err)
 	}
-	// 返回前等发送缓冲排空：调用方（send/桥接）返回后会立刻 Close(peer)，
-	// 压在 SCTP 缓冲里的最后一帧会被一起拆掉，接收端停在"正在接收"等不到 done。
-	// 最多等 5 秒：对端刚好消失时别把整次传输永远挂住，内容已经交出去了。
-	flushBy := time.Now().Add(5 * time.Second)
-	for dc.BufferedAmount() > 0 && time.Now().Before(flushBy) {
-		select {
-		case <-ctx.Done():
+	// 旧端不会回执，不能把本地缓冲排空当成对方已收到。
+	ackCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	m, err := peer.nextMessage(ackCtx)
+	if err != nil {
+		if ctx.Err() != nil {
 			return ctx.Err()
-		case <-time.After(ioPoll):
 		}
+		return fmt.Errorf("未收到接收确认，请先向对方核实是否收到：%w", err)
+	}
+	var ack doneMsg
+	if !m.IsString || json.Unmarshal(m.Data, &ack) != nil || ack.Type != "received" || ack.Total != total {
+		return fmt.Errorf("接收确认不匹配")
 	}
 	if onProgress != nil {
 		onProgress(Progress{Done: total, Total: total, Index: len(entries), Files: len(entries)})
@@ -200,10 +207,8 @@ func sendFile(ctx context.Context, dc *webrtc.DataChannel, idx uint32, e entry, 
 			binary.LittleEndian.PutUint32(packet[:4], idx)
 			copy(packet[4:], buf[:n])
 
-			for dc.BufferedAmount() > bufferLimit {
-				if err := drain(ctx, dc); err != nil {
-					return err
-				}
+			if err := drain(ctx, dc); err != nil {
+				return err
 			}
 			if serr := dc.Send(packet); serr != nil {
 				return fmt.Errorf("发数据块失败：%w", serr)
@@ -221,7 +226,13 @@ func sendFile(ctx context.Context, dc *webrtc.DataChannel, idx uint32, e entry, 
 
 // drain 等发送缓冲排空一点，别把内存堆起来。
 func drain(ctx context.Context, dc *webrtc.DataChannel) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for dc.BufferedAmount() > bufferLimit {
+		if dc.ReadyState() != webrtc.DataChannelStateOpen {
+			return io.ErrClosedPipe
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -229,11 +240,6 @@ func drain(ctx context.Context, dc *webrtc.DataChannel) error {
 		}
 	}
 	return nil
-}
-
-type frame struct {
-	data []byte
-	text bool
 }
 
 // Receive 把对端推来的东西落进 dir。返回落地后的绝对路径。
@@ -250,49 +256,54 @@ func Receive(ctx context.Context, peer *Peer, dir string, onText func(string), o
 		total    int64
 		sent     int64
 		prepared bool
+		hasText  bool
 	)
 
-	closeAll := func() {
+	defer func() {
 		for _, f := range outs {
 			if f != nil {
 				f.Close()
+				os.Remove(f.Name())
 			}
 		}
-	}
-	defer closeAll()
+	}()
 
 	for {
-		var fr frame
-		select {
-		case <-ctx.Done():
-			return final, ctx.Err()
-		case m := <-peer.msgs:
-			fr = frame{data: m.Data, text: m.IsString}
+		fr, err := peer.nextMessage(ctx)
+		if err != nil {
+			return nil, err
 		}
-
-		if fr.text {
+		if fr.IsString {
 			var head struct {
+				Ack   bool   `json:"ack"`
 				Type  string `json:"type"`
 				Items []Item `json:"items"`
 				Total int64  `json:"total"`
 				Text  string `json:"text"`
 			}
-			if err := json.Unmarshal(fr.data, &head); err != nil {
-				return final, fmt.Errorf("收到看不懂的控制帧：%w", err)
+			if err := json.Unmarshal(fr.Data, &head); err != nil {
+				return nil, fmt.Errorf("收到看不懂的控制帧：%w", err)
 			}
 			switch head.Type {
 			case "text":
+				hasText = hasText || head.Text != ""
 				if onText != nil && head.Text != "" {
 					onText(head.Text)
 				}
 			case "manifest":
+				if prepared {
+					return nil, fmt.Errorf("重复的文件清单")
+				}
 				items = head.Items
 				total = 0
 				for _, it := range items {
+					if it.Size < 0 || total > math.MaxInt64-it.Size {
+						return nil, fmt.Errorf("文件大小无效")
+					}
 					total += it.Size
 				}
 				if err := prepare(dir, items, &outs, &final); err != nil {
-					return final, err
+					return nil, err
 				}
 				written = make([]int64, len(items))
 				prepared = true
@@ -300,31 +311,65 @@ func Receive(ctx context.Context, peer *Peer, dir string, onText func(string), o
 					onProgress(Progress{Total: total, Files: len(items)})
 				}
 			case "done":
+				if !prepared || (len(items) == 0 && !hasText) || head.Total != total || sent != total {
+					return nil, fmt.Errorf("接收不完整，收到 %d 字节，清单共 %d 字节", sent, total)
+				}
+				for i, f := range outs {
+					if err := f.Close(); err != nil {
+						return nil, err
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					dst, err := publish(f.Name(), final[i])
+					if err != nil {
+						return nil, err
+					}
+					final[i] = dst
+					outs[i] = nil
+				}
+				if head.Ack {
+					dc := peer.Channel()
+					raw, _ := json.Marshal(doneMsg{Type: "received", Total: sent})
+					if err := dc.SendText(string(raw)); err != nil {
+						return final, fmt.Errorf("已接收，但回复确认失败：%w", err)
+					}
+					// 调用方返回后立即关闭通道，先给回执留出发送时间。
+					until := time.Now().Add(3 * time.Second)
+					for dc.BufferedAmount() > 0 && time.Now().Before(until) {
+						time.Sleep(ioPoll)
+					}
+				}
+
 				if onProgress != nil {
 					onProgress(Progress{Done: sent, Total: total, Index: len(items), Files: len(items)})
 				}
 				return final, nil
 			default:
-				return final, fmt.Errorf("意外的控制帧：%s", head.Type)
+				return nil, fmt.Errorf("意外的控制帧：%s", head.Type)
 			}
 			continue
 		}
 
 		if !prepared {
-			return final, fmt.Errorf("还没收到文件清单就先来了数据")
+			return nil, fmt.Errorf("还没收到文件清单就先来了数据")
 		}
-		if len(fr.data) < 5 {
-			return final, fmt.Errorf("数据块太短：%d 字节", len(fr.data))
+		if len(fr.Data) < 5 {
+			return nil, fmt.Errorf("数据块太短：%d 字节", len(fr.Data))
 		}
-		idx := int(binary.LittleEndian.Uint32(fr.data[:4]))
+		idx := int(binary.LittleEndian.Uint32(fr.Data[:4]))
 		if idx < 0 || idx >= len(outs) || outs[idx] == nil {
-			return final, fmt.Errorf("数据块指向了不存在的文件 #%d", idx)
+			return nil, fmt.Errorf("数据块指向了不存在的文件 #%d", idx)
 		}
-		if _, err := outs[idx].Write(fr.data[4:]); err != nil {
-			return final, fmt.Errorf("写 %s 失败：%w", final[idx], err)
+		// 每项不超过清单大小，总数相等时即每项相等。
+		if int64(len(fr.Data)-4) > items[idx].Size-written[idx] {
+			return nil, fmt.Errorf("文件超过清单大小：%s", items[idx].Path)
 		}
-		written[idx] += int64(len(fr.data) - 4)
-		sent += int64(len(fr.data) - 4)
+		if _, err := outs[idx].Write(fr.Data[4:]); err != nil {
+			return nil, fmt.Errorf("写 %s 失败：%w", final[idx], err)
+		}
+		written[idx] += int64(len(fr.Data) - 4)
+		sent += int64(len(fr.Data) - 4)
 		if onProgress != nil {
 			onProgress(Progress{
 				Done:  sent,
@@ -359,8 +404,7 @@ func prepare(dir string, items []Item, outs *[]*os.File, final *[]string) error 
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return fmt.Errorf("建目录失败：%w", err)
 		}
-		dst = uniqueName(dst)
-		f, err := os.Create(dst)
+		f, err := os.CreateTemp(filepath.Dir(dst), ".baozi-*.part")
 		if err != nil {
 			return fmt.Errorf("建文件失败：%w", err)
 		}
@@ -401,18 +445,22 @@ func cleanRel(p string) (string, bool) {
 	return strings.Join(out, "/"), true
 }
 
-// uniqueName 不覆盖对方已有的文件：重名就往后加 (1)、(2)。
-func uniqueName(p string) string {
-	if _, err := os.Lstat(p); os.IsNotExist(err) {
-		return p
-	}
+// publish 仅在接收完整后发布。重名时顺延，绝不覆盖已有文件。
+func publish(tmp, p string) (string, error) {
 	ext := filepath.Ext(p)
 	base := strings.TrimSuffix(p, ext)
-	for i := 1; i < 1000; i++ {
-		cand := fmt.Sprintf("%s (%d)%s", base, i, ext)
-		if _, err := os.Lstat(cand); os.IsNotExist(err) {
-			return cand
+	for i := 0; i < 1000; i++ {
+		dst := p
+		if i > 0 {
+			dst = fmt.Sprintf("%s (%d)%s", base, i, ext)
+		}
+		err := moveNew(tmp, dst)
+		if err == nil {
+			return dst, nil
+		}
+		if !os.IsExist(err) {
+			return "", err
 		}
 	}
-	return p
+	return "", fmt.Errorf("重名文件太多：%s", p)
 }

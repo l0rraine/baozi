@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -143,6 +144,13 @@ func Build(ctx context.Context, cfg config.Index, progress func(scanned int)) (*
 		if errors.Is(err, ErrStop) {
 			return t, ctx.Err()
 		}
+	}
+	// 小范围扫描只用到少量预分配空间；复制小表，释放大块底层数组。
+	if len(t.Nodes) < cap(t.Nodes)/4 {
+		t.Nodes = slices.Clone(t.Nodes)
+	}
+	if len(t.Names) < cap(t.Names)/4 {
+		t.Names = slices.Clone(t.Names)
 	}
 	if progress != nil {
 		progress(len(t.Nodes))

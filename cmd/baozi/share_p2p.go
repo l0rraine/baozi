@@ -471,7 +471,7 @@ func bridgeSend(ctx context.Context, base string, sess *share.Session) (bool, er
 	for _, it := range items {
 		paths = append(paths, it.Path)
 	}
-	if err := p2p.Send(bctx, peer.Channel(), paths, sess.Text(), nil); err != nil {
+	if err := p2p.Send(bctx, peer, paths, sess.Text(), nil); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -674,16 +674,16 @@ func (n *netShare) send(ctx context.Context, base string, paths []string, text, 
 		n.note = "直连已建立，开始发送"
 	})
 
-	if err := p2p.Send(ctx, peer.Channel(), paths, text, n.onProgress); err != nil {
-		n.fail(fmt.Errorf("发送中断：%w", err))
+	if err := p2p.Send(ctx, peer, paths, text, n.onProgress); err != nil {
+		n.fail(err)
 		return
 	}
 	if text != "" && len(paths) > 0 {
-		n.finish(fmt.Sprintf("已发送 1 段文本和 %d 项文件", len(paths)))
+		n.finish(fmt.Sprintf("对方已确认收到 1 段文本和 %d 项文件", len(paths)))
 	} else if text != "" {
 		n.finish("文本已送达，对方在界面上能直接复制")
 	} else {
-		n.finish(fmt.Sprintf("已发送 %d 项，对方那边应该收到了", len(paths)))
+		n.finish(fmt.Sprintf("对方已确认收到 %d 项", len(paths)))
 	}
 }
 

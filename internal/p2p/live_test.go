@@ -141,7 +141,7 @@ func TestLiveSignal(t *testing.T) {
 	}
 	t.Logf("发送方连接方式：%s", peer.CandidateType())
 
-	if err := Send(ctx, peer.Channel(), []string{src}, "", nil); err != nil {
+	if err := Send(ctx, peer, []string{src}, "", nil); err != nil {
 		t.Fatalf("发送失败：%v", err)
 	}
 

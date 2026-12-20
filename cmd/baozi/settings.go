@@ -726,7 +726,7 @@ func (s *settingsWindow) indexSection(c *ui.Context, t *ui.Theme) {
 			// 就变成横贯整张卡的一条 —— 按钮的宽度要跟着字走。
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				if ui.Button(c, "立即重建索引").Clicked() {
-					go s.app.rescan()
+					s.app.rescan()
 					if s.app.serviceAlive() {
 						s.message = "已请求索引服务重建"
 					} else {
@@ -1422,6 +1422,10 @@ func (s *settingsWindow) save() {
 	oldFrozen := s.app.cfg.Index.Frozen
 	oldIncludeHidden := s.app.cfg.Index.IncludeHidden
 	cfg.Index.Roots = splitLines(s.roots)
+	if len(cfg.Index.Roots) == 0 {
+		s.message = "请至少填写一个要索引的磁盘或目录"
+		return
+	}
 	cfg.Index.Excludes = splitLines(s.excludes)
 	cfg.Index.IncludeHidden = s.includeHidden
 	cfg.Index.RescanMinutes = int(s.rescanMinutes)
@@ -1506,25 +1510,26 @@ func (s *settingsWindow) save() {
 	s.app.applyAppearanceNow()
 
 	// 自启开关落到系统里（不写 config.json）。失败要把原因说出来，不能假装成功。
+	var warnings []string
 	if s.openAtLogin != s.app.openAtLogin.Load() {
 		if err := mygo.App.SetOpenAtLogin(s.openAtLogin); err != nil {
 			log.Printf("设置开机自启: %v", err)
-			s.message = "开机自启设置失败：" + err.Error()
-			s.win.Update(func() {})
-			return
-		}
-		s.app.openAtLogin.Store(s.openAtLogin)
-		log.Printf("开机自启: %v", s.openAtLogin)
-		// 托盘里那个「开机启动」勾选要同步，否则两个入口显示相反的状态。
-		if s.app.menu != nil {
-			if it := s.app.menu.ItemByID("login"); it != nil {
-				it.SetChecked(s.openAtLogin)
+			warnings = append(warnings, "开机自启设置失败："+err.Error())
+		} else {
+			s.app.openAtLogin.Store(s.openAtLogin)
+			log.Printf("开机自启: %v", s.openAtLogin)
+			// 托盘里那个「开机启动」勾选要同步，否则两个入口显示相反的状态。
+			if s.app.menu != nil {
+				if it := s.app.menu.ItemByID("login"); it != nil {
+					it.SetChecked(s.openAtLogin)
+				}
 			}
 		}
 	}
-
 	// 组合键要重新注册；钩子进程读的是 config.json，必须重启才能拿到新间隔。
-	s.app.restartHotkeys(oldCombo)
+	if err := s.app.restartHotkeys(oldCombo); err != nil {
+		warnings = append(warnings, "组合键注册失败："+err.Error())
+	}
 	s.app.restartHook()
 	// 跟随器的总开关 / 来源勾选：不重启进程，改完立刻按新配置走。
 	s.app.syncFollow()
@@ -1541,12 +1546,15 @@ func (s *settingsWindow) save() {
 	switch {
 	case rootsDirty:
 		s.message = "已保存，正在按新的索引范围重建"
-		go s.app.rescan()
+		s.app.rescan()
 	case rulesDirty:
 		s.message = "已保存，正在按新的排除规则重建索引"
-		go s.app.rescan()
+		s.app.rescan()
 	default:
 		s.message = "已保存并生效"
+	}
+	if len(warnings) > 0 {
+		s.message = "配置已保存，" + strings.Join(warnings, "，")
 	}
 	s.app.refilter()
 	// 刚在设置里把"自动检查"打开（或本来就开着）：立刻查一次，别让用户
@@ -1565,17 +1573,19 @@ func (s *settingsWindow) save() {
 }
 
 // restartHotkeys 重新注册备用组合键。
-func (a *application) restartHotkeys(oldCombo string) {
+func (a *application) restartHotkeys(oldCombo string) error {
 	if oldCombo != "" && oldCombo != a.cfg.Hotkey.Combo {
 		mygo.GlobalShortcut.Unregister(oldCombo)
 	}
-	if a.cfg.Hotkey.Combo == "" {
-		return
+	if a.cfg.Hotkey.Combo == "" || mygo.GlobalShortcut.IsRegistered(a.cfg.Hotkey.Combo) {
+		return nil
 	}
 	if err := mygo.GlobalShortcut.Register(a.cfg.Hotkey.Combo, a.toggle); err != nil {
 		log.Printf("注册组合键 %s 失败: %v", a.cfg.Hotkey.Combo, err)
 		a.setStatus("组合键被占用：" + a.cfg.Hotkey.Combo)
+		return err
 	}
+	return nil
 }
 
 // restartHook 杀掉旧钩子再起一个新的（新进程会重新读配置）。

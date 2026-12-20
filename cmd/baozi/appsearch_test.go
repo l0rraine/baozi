@@ -100,3 +100,30 @@ func TestAppSearchIgnoresPathNoise(t *testing.T) {
 	tr.Frame()
 	dumpPreview(t, tr)
 }
+
+func TestMixedQuota(t *testing.T) {
+	a := testApp(t)
+	a.cfg.Search.MaxResults = 8
+	for _, tc := range []struct{ apps, files, wantApps int }{{20, 0, 8}, {20, 1, 7}, {20, 8, 6}, {1, 20, 1}, {0, 20, 0}} {
+		results := make([]search.Result, tc.apps+tc.files)
+		for i := range results {
+			if i < tc.apps {
+				results[i].Kind = search.KindApp
+			}
+			results[i].Opens = i
+		}
+		got := a.truncateMixed(results)
+		if len(got) != 8 {
+			t.Fatal(len(got))
+		}
+		for i, r := range got {
+			want := i
+			if i >= tc.wantApps {
+				want += tc.apps - tc.wantApps
+			}
+			if r.Opens != want {
+				t.Fatalf("%+v: rank %d got %d want %d", tc, i, r.Opens, want)
+			}
+		}
+	}
+}

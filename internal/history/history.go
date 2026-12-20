@@ -53,6 +53,7 @@ type Entry struct {
 
 // Store 是内存中的历史表，落盘为 JSON。
 type Store struct {
+	saveMu   sync.Mutex // 覆盖快照到重命名的整个过程，Close 也等待写入完成。
 	mu       sync.RWMutex
 	path     string
 	entries  map[string]*Entry
@@ -455,20 +456,29 @@ func (s *Store) Len() int {
 }
 
 // Save 原子落盘；没有改动时直接返回。
-func (s *Store) Save() error {
+func (s *Store) Save() (err error) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
+	if !s.dirty || s.closed {
+		s.mu.Unlock()
+		return nil
+	}
 	list := make([]Entry, 0, len(s.entries))
 	for _, e := range s.entries {
 		list = append(list, *e)
 	}
-	dirty := s.dirty
 	s.dirty = false
 	path := s.path
-	closed := s.closed
 	s.mu.Unlock()
-	if !dirty || closed {
-		return nil
-	}
+	// 写入期间新的修改会再次置 dirty，成功时不能清掉这些修改。
+	defer func() {
+		if err != nil {
+			s.mu.Lock()
+			s.dirty = true
+			s.mu.Unlock()
+		}
+	}()
 	sort.Slice(list, func(i, j int) bool { return list[i].LastUsed > list[j].LastUsed })
 	data, err := json.Marshal(list)
 	if err != nil {
@@ -491,6 +501,8 @@ func (s *Store) Flush() error { return s.Save() }
 // 卸载流程先 Close 再删目录：否则最后一笔 Touch 的定时器会在目录删掉之后
 // 触发一次 Save，把 history.json（连同目录）重新建出来，看起来像没卸干净。
 func (s *Store) Close() {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	s.closed = true
 	s.dirty = false

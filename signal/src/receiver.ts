@@ -7,7 +7,8 @@
 // 传输协议跟 internal/p2p/transfer.go 一模一样，改两边必须一起改：
 //   1. 文本 {"type":"manifest","items":[{"path":"相对路径","size":字节}]}
 //   2. 二进制 [4 字节小端文件序号][≤32KB 数据]
-//   3. 文本 {"type":"done","total":字节}
+//   3. 文本 {"type":"done","total":字节,"ack":true}
+//   4. 浏览器核对收齐后回复 received，用户仍需允许下载。
 //
 // 信令也是同一套：连 /ws?code=<6 位>&role=receiver，等 sender 的 offer，回 answer。
 // 两边都不做 trickle——把候选收全了再塞进 SDP 一次性发过去。
@@ -151,7 +152,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
   setState("正在连信令服务器…", "wait");
 
   var ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws?code=" + code + "&role=receiver");
-  var pc = null, dc = null, manifest = null, parts = [], received = 0, total = 0;
+  var pc = null, dc = null, manifest = null, parts = [], sizes = [], received = 0, total = 0;
   var opened = false;
   // finished 是"已经收到 done"的标志。此后连接断掉是正常的（对方发完就退出了），
   // 不能再把 connectionState 的 failed 当成错误盖到"已完成"上面。
@@ -189,7 +190,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
       };
       dc.onmessage = onData;
       dc.onclose = function () {
-        if (!manifest && !finished) setState("连接被对方关闭", "bad");
+        if (!finished) rejectTransfer("连接中断，未收齐数据");
       };
     };
     pc.onconnectionstatechange = function () {
@@ -225,13 +226,27 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
     });
   }
 
+  function rejectTransfer(message) {
+    finished = true;
+    parts = [];
+    fail(message);
+    dc.close();
+  }
+
   function onData(ev) {
+    if (finished) return;
     var d = ev.data;
     if (typeof d === "string") {
       var m;
-      try { m = JSON.parse(d); } catch (_) { return; }
+      try { m = JSON.parse(d); } catch (_) { return rejectTransfer("无法读取传输信息"); }
+      if (!m) return rejectTransfer("传输信息为空");
       if (m.type === "manifest") {
-        manifest = m.items || [];
+        if (manifest || !Array.isArray(m.items) ||
+            m.items.some(function (it) { return !it || !Number.isSafeInteger(it.size) || it.size < 0; })) {
+          return rejectTransfer("文件清单无效");
+        }
+        manifest = m.items;
+        sizes = manifest.map(function () { return 0; });
         parts = manifest.map(function () { return []; });
         total = manifest.reduce(function (a, it) { return a + (it.size || 0); }, 0);
         // 清单可能是空的——那说明对方只发了文本，别画一条永远不动的进度条。
@@ -246,18 +261,26 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
         renderText();
         setState("收到一段文本", "ok");
       } else if (m.type === "done") {
+        if (!manifest || (!manifest.length && !gotText) || !Number.isSafeInteger(total) || m.total !== total || received !== total) {
+          return rejectTransfer("文件大小与清单不一致，请重新发送");
+        }
         finished = true;
-        received = total > 0 ? total : received;
         finish();
+        if (m.ack) dc.send(JSON.stringify({ type: "received", total: received }));
+      } else {
+        rejectTransfer("未知的传输信息");
       }
       return;
     }
     // 二进制块：[4 字节小端序号][数据]
     var view = new DataView(d);
-    if (d.byteLength < 4) return;
+    if (d.byteLength < 5) return rejectTransfer("数据块不完整");
     var idx = view.getUint32(0, true);
     var chunk = d.slice(4);
-    if (!parts[idx]) parts[idx] = [];
+    if (!parts[idx] || sizes[idx] + chunk.byteLength > manifest[idx].size) {
+      return rejectTransfer("文件内容与清单不一致");
+    }
+    sizes[idx] += chunk.byteLength;
     parts[idx].push(chunk);
     received += chunk.byteLength;
     if (total > 0) {
@@ -356,7 +379,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
       a.click();
       setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     });
-    setState("已保存到浏览器的下载目录", "ok");
+    setState("已请求下载，请在浏览器中确认保存结果", "ok");
   }
 
   saveBtn.onclick = function () {

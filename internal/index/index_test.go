@@ -32,6 +32,9 @@ func TestBuildAndPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
+	if cap(tab.Nodes)*NodeSize+cap(tab.Names) > 1<<20 {
+		t.Fatal("小目录保留了全盘索引的预分配空间")
+	}
 
 	find := func(name string) int32 {
 		for i := 0; i < tab.Len(); i++ {

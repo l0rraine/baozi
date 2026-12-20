@@ -94,6 +94,16 @@ func (m *mapping) close() {
 // 而 Windows 不允许替换/删除正被映射的文件——服务端原地覆盖会失败。
 // 这时候退一步写到新一代文件（index-<时间戳>.bin），加载方按 mtime 挑最新的一份。
 func Save(path string, t *Table, roots []string) (string, error) {
+	tmp, err := Stage(path, t, roots)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp)
+	return Publish(tmp, path)
+}
+
+// Stage 将快照写到独立的临时文件。调用方负责发布或删除，避免扫描期间占用提交锁。
+func Stage(path string, t *Table, roots []string) (string, error) {
 	if t == nil || t.Len() == 0 {
 		return "", fmt.Errorf("索引为空")
 	}
@@ -105,19 +115,24 @@ func Save(path string, t *Table, roots []string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
-	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(filepath.Dir(path), ".baozi-index-*.tmp")
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tmp)
+	tmp := f.Name()
+	complete := false
+	defer func() {
+		if !complete {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
 	// 一条记录要写十几次小 Write，直接怼到文件上就是上百万次系统调用；
 	// 先用一块缓冲把它们攒起来。
 	w := bufio.NewWriterSize(f, 1<<16)
 
 	rootsJSON, err := json.Marshal(roots)
 	if err != nil {
-		f.Close()
 		return "", err
 	}
 
@@ -147,29 +162,25 @@ func Save(path string, t *Table, roots []string) (string, error) {
 		_, err := w.Write(p)
 		return err
 	}
-	abort := func() (string, error) {
-		f.Close()
-		return "", err
-	}
 
 	// 固定头
 	if err := writeAll([]byte(storeMagic)); err != nil {
-		return abort()
+		return "", err
 	}
 	for _, v := range []uint32{h.Version, h.Count, h.NamesLen, h.RawLen, h.RootsLen,
 		h.PyCount, h.NodesOff, h.NamesOff, h.PyOff} {
 		binary.LittleEndian.PutUint32(buf[:], v)
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 	}
 	if err := writeAll(rootsJSON); err != nil {
-		return abort()
+		return "", err
 	}
 	// 补到 nodesOff（对齐，Node 数组要能直接映射）
 	if pad := int(nodesOff) - headerLen - int(rootsLen); pad > 0 {
 		if err := writeAll(make([]byte, pad)); err != nil {
-			return abort()
+			return "", err
 		}
 	}
 	// nodes：逐条 20 字节，不依赖 Node 的内存布局
@@ -177,54 +188,60 @@ func Save(path string, t *Table, roots []string) (string, error) {
 		n := &t.Nodes[i]
 		binary.LittleEndian.PutUint32(buf[:], uint32(n.Parent))
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		binary.LittleEndian.PutUint32(buf[:], n.NameOff)
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		binary.LittleEndian.PutUint32(buf[:], uint32(n.SizeKB))
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		binary.LittleEndian.PutUint32(buf[:], uint32(n.ModSec))
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		binary.LittleEndian.PutUint16(buf[:2], n.NameLen)
 		buf[2] = byte(n.Kind)
 		buf[3] = 0
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 	}
 	if err := writeAll(t.Names); err != nil {
-		return abort()
+		return "", err
 	}
 	// py 表：索引 + 拼音串在 names arena 里的偏移/长度
 	for idx, v := range t.Py {
 		off, n := UnpackPy(v)
 		binary.LittleEndian.PutUint32(buf[:], uint32(idx))
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		binary.LittleEndian.PutUint32(buf[:], off)
 		if err := writeAll(buf[:]); err != nil {
-			return abort()
+			return "", err
 		}
 		// 长度只占 2 字节（pyRecLen=10：idx4 + off4 + len2），不能借 4 字节的 buf 写
 		binary.LittleEndian.PutUint16(buf[:2], n)
 		if err := writeAll(buf[:2]); err != nil {
-			return abort()
+			return "", err
 		}
 	}
 
 	if err := w.Flush(); err != nil {
-		return abort()
+		return "", err
 	}
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	complete = true
+	return tmp, nil
+}
+
+// Publish 原子发布同目录下已经写完的快照。
+func Publish(tmp, path string) (string, error) {
 	if err := os.Rename(tmp, path); err == nil {
 		return path, nil
 	} else if alt := generationPath(path, time.Now()); alt != "" {

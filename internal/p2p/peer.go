@@ -134,6 +134,7 @@ func (p *Peer) attach(dc *webrtc.DataChannel) {
 		p.mu.Unlock()
 		p.openOnce.Do(func() { close(p.openCh) })
 	})
+	dc.OnClose(func() { p.fail(errors.New("数据通道已关闭")) })
 	dc.OnError(func(err error) {
 		p.fail(fmt.Errorf("数据通道出错：%w", err))
 	})
@@ -216,6 +217,30 @@ func (p *Peer) WaitOpen(ctx context.Context) error {
 		return err
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// nextMessage 优先处理已经排队的帧。对方可能在发完结束帧或回执后立即关闭通道。
+func (p *Peer) nextMessage(ctx context.Context) (webrtc.DataChannelMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return webrtc.DataChannelMessage{}, err
+	}
+	select {
+	case m := <-p.msgs:
+		return m, nil
+	case <-ctx.Done():
+		return webrtc.DataChannelMessage{}, ctx.Err()
+	case <-p.done:
+		return webrtc.DataChannelMessage{}, errors.New("连接已关闭")
+	case err := <-p.failCh:
+		// 关闭与最后一帧同时到达时，让剩余数据先出队。
+		select {
+		case m := <-p.msgs:
+			p.failCh <- err
+			return m, nil
+		default:
+			return webrtc.DataChannelMessage{}, err
+		}
 	}
 }
 

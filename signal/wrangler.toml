@@ -2,6 +2,10 @@ name = "baozi-signal"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
+# 自建 coturn 的公网地址（不带 scheme/端口）。共享密钥用 `wrangler secret put TURN_SHARED_SECRET`。
+[vars]
+TURN_HOST = "8.155.50.107"
+
 # workers.dev 那个域名在大陆网络里会被 SNI 阻断（TCP 能连上，TLS 握手就被掐）。
 # 绑自己的域名走 Anycast，通常能通；实测不通时可以再换一个子域名试试。
 routes = [

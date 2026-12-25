@@ -504,14 +504,25 @@ DO 做纯转发（自己只发 `peer_joined` / `peer_left`）并处理同房间�
 **只发文本也是一次完整传输**：`collect` 的"空清单"不算错、`prepare` 对空清单直接返回 nil，
 接收端也不会因为"没文件"就说"什么也没收到"——这条路径在浏览器端实测过（多行中文、`<&>` 原样）。
 
-**TURN 中继兜底（已实现）**：对称 NAT / 公司防火墙会让打洞不成立，所以建连前两端都要
-从信令服务取一份 ICE 配置。`GET /ice?code=<短码>&role=<角色>` 走同一个 `Room` DO：
-先确认两端 WebSocket 都在线、且请求角色当前确实有连接，才向 Cloudflare Realtime TURN
-申请 `generate-ice-servers` 短期凭证（TTL 24h），只把清理过的 `iceServers` +
-`relay` 返回。没配 Worker secrets `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` 时只返回 STUN
-（`relay:false`），不调用 Cloudflare；凭证接口失败返回 502，客户端退回仅直连。
-两个 secret 只在 Worker 里，绝不出现在响应里。`/ice` 的响应 `Cache-Control: no-store`；
-`relay` 由客户端按实际带凭证的 TURN URL 重新计算，不信服务端字段。
+**TURN 中继兜底（已实现，自建 coturn）**：对称 NAT / 公司防火墙会让打洞不成立，所以建连前
+两端都要从信令服务取一份 ICE 配置。`GET /ice?code=<短码>&role=<角色>` 走同一个 `Room` DO：
+先确认两端 WebSocket 都在线、且请求角色当前确实有连接，才按 coturn 的 TURN REST 算法
+签凭证：`username = <过期 Unix 秒>:<随机 UUID>`，
+`credential = base64(HMAC-SHA1(sharedSecret, username))`，TTL 24h。配了 Worker 变量
+`TURN_HOST` 和 secret `TURN_SHARED_SECRET` 时返回 STUN + TURN（UDP/TCP 3478、
+TLS 5349），`relay:true`；没配时只返回 STUN（`relay:false`）。共享密钥只在 Worker 和
+coturn 配置里，绝不出现在响应里；`/ice` 响应 `Cache-Control: no-store`。
+`relay` 仍由客户端按带凭证的 TURN URL 重新计算，不信服务端字段。
+
+不再依赖 Cloudflare Realtime TURN（2026 年起激活需要付费）：自建 coturn 不需要第三方
+TURN 套餐，只有服务器和流量成本。当前部署在 sealdice 这台阿里云 ECS 上（公网
+`8.155.50.107`，NAT 到私网 `172.26.89.17`）：`/etc/turnserver.conf` 用 `use-auth-secret`
++ `static-auth-secret`（同一份密钥也放在 `/etc/coturn/share.secret`，640 root:turnserver），
+只监听 3478/5349；`external-ip=8.155.50.107/172.26.89.17` 把中继候选 advertise 成公网地址；
+relay 端口 49160-49260；启用了 `no-loopback-peers` 和 `denied-peer-ip` 私网段。
+TLS 用 Let's Encrypt 的 IP 短期证书（acme.sh 3.1.5，`shortlived` profile，约 6.7 天），
+cron 每 6 小时检查，`--install-cert` 注册的 `systemctl restart coturn` 负责换证书重载。
+Worker 的 `[vars] TURN_HOST` 指向该 IP，`TURN_SHARED_SECRET` 是 Worker secret。
 
 Go 侧 `p2p.FetchICE` 拿配置后塞进 `Options.ICEServers`；`cleanICEServers` 剔掉坏 URL
 和缺凭证的 TURN 组，避免一条坏配置把原本能直连的 PeerConnection 创建也拖死。
@@ -2703,4 +2714,3 @@ Release 正文 538 字节、0 个换行，客户端切行切不开，通知正�
 早先这里还留过两处调试代码：首帧往 `%TEMP%\mygo-show.txt`、`mygo-round.txt`
 写诊断，以及 `radius<=0` 时按 30px 兜底。后者会让传 `CornerRadius: 0` 的设置窗、
 互传窗也被切 30px 圆角——那是验证阶段的常量，不是设计，已经删掉；现在 0 就是直角。
-

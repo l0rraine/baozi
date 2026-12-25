@@ -1,9 +1,9 @@
 # Baozi 跨网互传的信令服务
 
 一个 Cloudflare Worker + Durable Object。它做两件事：把两端的连接信息
-（`sdp` + `ice candidates`）互相转发一次；以及在两端配对成功后，为它们
-签发短期 TURN 凭证。WebRTC 会优先直连，直连打不通时自动改走中继（DTLS
-端到端加密），**Worker 始终看不到文件内容**。
+（`sdp` + `ice candidates`）互相转发一次；以及在两端配对成功后，用自建
+coturn 的共享密钥签发短期 TURN 凭证。WebRTC 会优先直连，直连打不通时自动
+改走中继（DTLS 端到端加密），**Worker 始终看不到文件内容**。
 
 ## 为什么需要它
 
@@ -11,8 +11,9 @@
 所以需要一个双方都够得着的公共点，交换一次"名片"。这就是信令。
 
 遇到对称 NAT 或公司/校园网防火墙时，打洞本身就不成立，需要中继兜底。
-此时 `/ice` 给房间里的两端发 Cloudflare Realtime TURN 的短期凭证，数据经
-Cloudflare 的 TURN 服务器转发，但不经过这个 Worker、也不落盘。
+此时 `/ice` 给房间里的两端发 coturn 的 TURN REST 临时凭证，数据经自建
+coturn 转发，但不经过这个 Worker、也不落盘。TURN 不依赖 Cloudflare
+Realtime，不需要为它买套餐或绑卡；只需要一台有公网 IP 的服务器。
 
 ## 免费额度够不够
 
@@ -20,25 +21,63 @@ Cloudflare 的 TURN 服务器转发，但不经过这个 Worker、也不落盘�
 - 一次传文件：`/health` 1 次 + 两条 WebSocket（存活几秒）+ 中转几条 JSON
 - 结论：日常使用连 1% 都用不到
 
-STUN 用的是 Cloudflare 的 `stun.cloudflare.com:3478`，免费且不限量；
-打不通时的 TURN 兜底走 Cloudflare Realtime TURN（免费额度以 Cloudflare
-官网为准），需要在账号里创建 TURN key 并配到 Worker 后才启用。
+STUN 还保留 Cloudflare 的 `stun.cloudflare.com:3478` 作为兜底，免费且不限量；
+TURN 用自建 coturn，没有按 GB 计的第三方 TURN 费用，只有服务器本身的费用。
 
 ## 部署
+
+### 1. 自建 coturn
+
+`turnserver.conf` 的关键配置（共享密钥要和后面的 `TURN_SHARED_SECRET` 一致）：
+
+```ini
+listening-ip=<服务器私网 IP>
+relay-ip=<服务器私网 IP>
+external-ip=<服务器公网 IP>/<服务器私网 IP>
+listening-port=3478
+tls-listening-port=5349
+min-port=49160
+max-port=49260
+use-auth-secret
+static-auth-secret=<共享密钥>
+realm=baozi-turn
+server-name=baozi-turn
+cert=/etc/coturn/tls/fullchain.pem
+pkey=/etc/coturn/tls/privkey.pem
+fingerprint
+no-cli
+no-multicast-peers
+no-loopback-peers
+no-tcp-relay
+stale-nonce=600
+total-quota=100
+user-quota=12
+```
+
+- **云安全组要放行**：TCP/UDP `3478`、TCP `5349`、UDP `49160-49260`。
+  `external-ip=公网/私网` 对这种「公网 IP 是 NAT 映射到私网」的云主机是必须的；
+  漏了它，中继地址会下发私网 IP，客户端能拿到凭证却连不上。
+- 自建时用 `use-auth-secret` / `static-auth-secret`，**不要同时加 `lt-cred-mech`**；
+  前者就是 TURN REST 短期凭证模式。
+- 5349 需要可信证书：可以用域名证书，也可以给公网 IP 申请 Let's Encrypt 的
+  短期 IP 证书（`shortlived` profile，约 6.7 天有效，必须自动续期并 reload coturn）。
+  acme.sh 可用 `--cert-profile shortlived --days 5 -d <公网IP>` 签发，然后用
+  `--install-cert ... --reloadcmd 'systemctl restart coturn'` 注册续期后的重载。
+- 可把 `denied-peer-ip` 配成私网和回环段，避免中继被用来访问服务器内网。
+
+### 2. 信令 Worker
 
 ```powershell
 cd D:\work\baozi\signal
 npm install
 npx wrangler login      # 打开浏览器，用你的 Cloudflare 账号授权
-# 在 Cloudflare Dashboard → Realtime → TURN Server 创建一个 TURN key，
-# 或跑 `npx cf realtime turn keys create --name baozi-signal`，记下 uid 和 secret。
-npx wrangler secret put TURN_KEY_ID
-npx wrangler secret put TURN_KEY_API_TOKEN   # 填 TURN key 的 secret（k1...），不是 Cloudflare API token
+npx wrangler secret put TURN_SHARED_SECRET   # 填 coturn 的 static-auth-secret
 npx wrangler deploy
 ```
 
-不配这两个 secret 也能部署：`/ice` 只返回 STUN，客户端仍照常尝试直连，
-只是对称 NAT 的情况下会明确提示没有可用的中继。配好之后无需改客户端。
+`TURN_HOST` 写在 `wrangler.toml` 的 `[vars]` 里（公网 IP 或域名，不带 scheme
+和端口）。不配 `TURN_HOST` / `TURN_SHARED_SECRET` 也能部署：`/ice` 只返回
+STUN，客户端照常尝试直连，只是对称 NAT 下会明确提示没有可用的中继。
 
 部署成功后会打印一个地址，形如：
 
@@ -58,34 +97,39 @@ https://baozi-signal.<你的子域>.workers.dev
 |---|---|---|
 | GET | `/health` | 连通性探测，返回 `{"ok":true}` |
 | WS | `/ws?code=<6位>&role=sender\|receiver` | 进房间；同码的 sender 与 receiver 配成一对 |
-| GET | `/ice?code=<6位>&role=sender\|receiver` | 取 ICE 配置；有 TURN key 时含本次连接的短期 TURN 凭证 |
+| GET | `/ice?code=<6位>&role=sender\|receiver` | 取 ICE 配置；配了 TURN 时含本次连接的短期 TURN 凭证 |
 
 ## `/ice` 与 TURN 兜底
 
 - 只有同一个短码房间里 `sender` 和 `receiver` **都在线**、且请求的 `role`
   当前确实有一条 WebSocket 时才签发。没凑齐返回 `403 {"error":"room_not_ready"}`，
   短码或角色非法返回 400。这能挡住不带房间的随手调用；但短码本身是能力凭证，
-  公开部署仍应设置 Cloudflare 用量告警，留意 TURN 额度。
-- 配了 `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` 时，Worker 调 Cloudflare 的
-  `generate-ice-servers`（TTL 86400 秒），只把清理过的 `iceServers` 和
-  `relay: true` 交给客户端；两组 URL 同时含 STUN 和 TURN（UDP、TCP、TLS 443 等）。
-- 没配时返回 `200 {"iceServers":[STUN],"relay":false}`，不调用 Cloudflare。
-- Cloudflare 凭证接口失败或返回缺字段时返回
-  `502 {"error":"turn_credentials_unavailable"}`；客户端会退回仅直连，不拦着
-  原本能打洞成功的连接。
-- 所有 `/ice` 响应都带 `Cache-Control: no-store`。TURN key ID 与 secret 只在
-  Worker 里，不会出现在响应里。短期凭证过期后自动失效。
+  公开部署仍建议给 coturn 设配额，留意服务器流量。
+- 配了 `TURN_HOST` / `TURN_SHARED_SECRET` 时，Worker 自己按 coturn 的 TURN REST
+  算法生成凭证（不再调用任何外部 TURN 服务商）：
+  `username = <过期 Unix 秒>:<随机 UUID>`，
+  `credential = base64(HMAC-SHA1(sharedSecret, username))`。
+  TTL 86400 秒；每次申请的 UUID 不同。
+- 返回的 ICE 配置同时带 STUN 和 TURN：UDP 3478、TCP 3478、TLS 5349。
+  `relay: true` 只表示有 TURN 配置；客户端仍按 ICE 规则**直连优先**。
+- 没配时返回 `200 {"iceServers":[STUN],"relay":false}`，不返回 TURN。
+- 所有 `/ice` 响应都带 `Cache-Control: no-store`。共享密钥只在 Worker 和 coturn
+  配置里，不会出现在响应里。短期凭证过期后无法再申请新的分配。
 
 `iceServers` 形状与浏览器的 `RTCPeerConnection({ iceServers })` 一致：
 
 ```json
 {
   "iceServers": [
-    { "urls": ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:443"] },
+    { "urls": ["stun:turn.example.com:3478", "stun:stun.cloudflare.com:3478"] },
     {
-      "urls": ["turn:turn.cloudflare.com:3478?transport=udp", "turns:turn.cloudflare.com:5349?transport=tcp"],
-      "username": "short-lived-user",
-      "credential": "short-lived-password"
+      "urls": [
+        "turn:turn.example.com:3478?transport=udp",
+        "turn:turn.example.com:3478?transport=tcp",
+        "turns:turn.example.com:5349?transport=tcp"
+      ],
+      "username": "1790000000:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+      "credential": "base64-hmac-sha1"
     }
   ],
   "relay": true

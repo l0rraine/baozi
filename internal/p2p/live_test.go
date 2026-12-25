@@ -4,8 +4,10 @@ package p2p
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -14,13 +16,19 @@ import (
 //
 //	go test ./internal/p2p -tags live -run TestLiveSignal -timeout 90s
 //
-// 它会真的连一次 Cloudflare 信令、真的打一次 STUN，把两个 PeerConnection
+// 设 BAOZI_LIVE_RELAY=1 时强制只用 relay 候选，用来确认 coturn 真的在转发；
+// 再设 BAOZI_LIVE_TURN_TRANSPORT=udp|tcp|tls 可只留某一种 TURN 传输来测穿透，
+// 也可以用 udp+tcp 这种组合。
+//
+// 它会真的连一次部署的信令、真的打一次 STUN，把两个 PeerConnection
 // 撮合到一起再传一个文件。跟单元测试的区别就是"全程走网络"。
 func TestLiveSignal(t *testing.T) {
 	base := os.Getenv("BAOZI_SIGNAL")
 	if base == "" {
 		t.Skip("没设 BAOZI_SIGNAL，跳过真机联调")
 	}
+	forceRelay := os.Getenv("BAOZI_LIVE_RELAY") == "1"
+	transport := strings.ToLower(os.Getenv("BAOZI_LIVE_TURN_TRANSPORT"))
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
 
@@ -68,27 +76,36 @@ func TestLiveSignal(t *testing.T) {
 			}
 		}
 
-		peer, err := New(liveOptions(t, ctx, base, code, "receiver"))
+		peer, err := New(liveOptions(t, ctx, base, code, "receiver", forceRelay, transport))
 		if err != nil {
 			recvDone <- res{err}
 			return
 		}
 		defer peer.Close()
 
+		t0 := time.Now()
 		answer, err := peer.AcceptOffer(offer)
 		if err != nil {
 			recvDone <- res{err}
 			return
 		}
+		t.Logf("接收方 AcceptOffer（含等候选）用时 %s", time.Since(t0).Round(time.Millisecond))
 		if err := sig.Send(ctx, Msg{Type: "answer", SDP: answer}); err != nil {
 			recvDone <- res{err}
 			return
 		}
+		t1 := time.Now()
 		if err := peer.WaitOpen(ctx); err != nil {
 			recvDone <- res{err}
 			return
 		}
-		t.Logf("接收方连接方式：%s", peer.CandidateType())
+		t.Logf("接收方 WaitOpen 用时 %s", time.Since(t1).Round(time.Millisecond))
+		if via := peer.CandidateType(); forceRelay && via != "relay" {
+			recvDone <- res{fmt.Errorf("要求走中继，实际连接方式：%s", via)}
+			return
+		} else {
+			t.Logf("接收方连接方式：%s", via)
+		}
 
 		paths, err := Receive(ctx, peer, dst, nil, nil)
 		t.Logf("收到 %d 个文件：%v", len(paths), paths)
@@ -115,16 +132,18 @@ func TestLiveSignal(t *testing.T) {
 	}
 	t.Log("对方已进入房间")
 
-	peer, err := New(liveOptions(t, ctx, base, code, "sender"))
+	peer, err := New(liveOptions(t, ctx, base, code, "sender", forceRelay, transport))
 	if err != nil {
 		t.Fatalf("建连接失败：%v", err)
 	}
 	defer peer.Close()
 
+	t0 := time.Now()
 	offer, err := peer.CreateOffer()
 	if err != nil {
 		t.Fatalf("生成 offer 失败：%v", err)
 	}
+	t.Logf("发送方 CreateOffer（含等候选）用时 %s", time.Since(t0).Round(time.Millisecond))
 	if err := sig.Send(ctx, Msg{Type: "offer", SDP: offer}); err != nil {
 		t.Fatalf("发 offer 失败：%v", err)
 	}
@@ -136,10 +155,17 @@ func TestLiveSignal(t *testing.T) {
 	if err := peer.AcceptAnswer(m.SDP); err != nil {
 		t.Fatalf("收 answer 失败：%v", err)
 	}
+	t1 := time.Now()
 	if err := peer.WaitOpen(ctx); err != nil {
 		t.Fatalf("通道没打开：%v", err)
 	}
-	t.Logf("发送方连接方式：%s", peer.CandidateType())
+	t.Logf("发送方 WaitOpen 用时 %s", time.Since(t1).Round(time.Millisecond))
+	via := peer.CandidateType()
+	if forceRelay && via != "relay" {
+		t.Fatalf("要求走中继，实际连接方式：%s", via)
+	} else {
+		t.Logf("发送方连接方式：%s", via)
+	}
 
 	if err := Send(ctx, peer, []string{src}, "", nil); err != nil {
 		t.Fatalf("发送失败：%v", err)
@@ -161,12 +187,12 @@ func TestLiveSignal(t *testing.T) {
 	if string(got) != string(payload) {
 		t.Fatalf("内容不一致：%q", string(got))
 	}
-	t.Log("真机联调通过：信令 → STUN → 直连 → 文件落地")
+	t.Logf("真机联调通过：连接方式=%s，文件落地", via)
 }
 
 // liveOptions 走一遍生产 /ice（房间两端都在线时才能取）。没配 TURN 的
 // 部署会拿到 STUN-only，配了则拿到 relay=true 的短期凭证。
-func liveOptions(t *testing.T, ctx context.Context, base, code, role string) Options {
+func liveOptions(t *testing.T, ctx context.Context, base, code, role string, forceRelay bool, transport string) Options {
 	t.Helper()
 	cfg, err := FetchICE(ctx, base, code, role)
 	if err != nil {
@@ -174,5 +200,37 @@ func liveOptions(t *testing.T, ctx context.Context, base, code, role string) Opt
 		return Options{}
 	}
 	t.Logf("%s 取到 ICE 配置：%d 组，relay=%v", role, len(cfg.Servers), cfg.Relay)
-	return Options{ICEServers: cfg.Servers}
+	if transport != "" {
+		before := len(cfg.Servers)
+		cfg.Servers = filterTURNTransport(cfg.Servers, transport)
+		t.Logf("%s 只留 TURN %s：%d -> %d 组", role, transport, before, len(cfg.Servers))
+	}
+	return Options{ICEServers: cfg.Servers, relayOnly: forceRelay}
+}
+
+func filterTURNTransport(servers []ICEServer, transport string) []ICEServer {
+	out := make([]ICEServer, 0, len(servers))
+	for _, s := range servers {
+		var urls []string
+		for _, u := range s.URLs {
+			low := strings.ToLower(u)
+			kind := ""
+			switch {
+			case strings.HasPrefix(low, "turn:") && strings.Contains(low, "transport=udp"):
+				kind = "udp"
+			case strings.HasPrefix(low, "turn:") && strings.Contains(low, "transport=tcp"):
+				kind = "tcp"
+			case strings.HasPrefix(low, "turns:"):
+				kind = "tls"
+			}
+			if kind != "" && strings.Contains("+"+transport+"+", "+"+kind+"+") {
+				urls = append(urls, u)
+			}
+		}
+		if len(urls) > 0 {
+			s.URLs = urls
+			out = append(out, s)
+		}
+	}
+	return out
 }

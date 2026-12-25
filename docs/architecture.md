@@ -459,7 +459,7 @@ Go 侧一期**没有**照搬这套，落地的是"浏览器下载型"，理由�
 
 **信令**：`signal/src/index.ts` 是一个 Worker + 一个 `Room` Durable Object。
 短码就是房间名，`idFromName(code)` 保证同一个码落进同一个实例，两端各挂一条 WebSocket，
-DO 只做纯转发（自己只发 `peer_joined` / `peer_left`）。免费计划限制是 **只能用 SQLite 后端的 DO**，
+DO 做纯转发（自己只发 `peer_joined` / `peer_left`）并处理同房间的 `/ice` 凭证申请。免费计划限制是 **只能用 SQLite 后端的 DO**，
 所以 `wrangler.toml` 的 migration 必须是 `new_sqlite_classes = ["Room"]`。
 
 **配对的两个方向都要管**：老版本的 `peer_joined` 只发给"已经在房间里"的连接，于是
@@ -504,8 +504,28 @@ DO 只做纯转发（自己只发 `peer_joined` / `peer_left`）。免费计划�
 **只发文本也是一次完整传输**：`collect` 的"空清单"不算错、`prepare` 对空清单直接返回 nil，
 接收端也不会因为"没文件"就说"什么也没收到"——这条路径在浏览器端实测过（多行中文、`<&>` 原样）。
 
-**没做的**：TURN 中继。`Options.TURN` 留了口子，Cloudflare Realtime TURN 免费额度 1TB/月，
-需要在账号里生成短期凭证。对称 NAT 现在会直接报"两端网络都没打通"。
+**TURN 中继兜底（已实现）**：对称 NAT / 公司防火墙会让打洞不成立，所以建连前两端都要
+从信令服务取一份 ICE 配置。`GET /ice?code=<短码>&role=<角色>` 走同一个 `Room` DO：
+先确认两端 WebSocket 都在线、且请求角色当前确实有连接，才向 Cloudflare Realtime TURN
+申请 `generate-ice-servers` 短期凭证（TTL 24h），只把清理过的 `iceServers` +
+`relay` 返回。没配 Worker secrets `TURN_KEY_ID` / `TURN_KEY_API_TOKEN` 时只返回 STUN
+（`relay:false`），不调用 Cloudflare；凭证接口失败返回 502，客户端退回仅直连。
+两个 secret 只在 Worker 里，绝不出现在响应里。`/ice` 的响应 `Cache-Control: no-store`；
+`relay` 由客户端按实际带凭证的 TURN URL 重新计算，不信服务端字段。
+
+Go 侧 `p2p.FetchICE` 拿配置后塞进 `Options.ICEServers`；`cleanICEServers` 剔掉坏 URL
+和缺凭证的 TURN 组，避免一条坏配置把原本能直连的 PeerConnection 创建也拖死。
+Pion 的 ICE server 显式设 `CredentialTypePassword`，直连候选优先级照旧，只有直连
+候选全部失败时 ICE 才选上 relay 候选——所以是"直连优先，自动兜底"，不是强制中转。
+`gatherBudget` 从 8s 提到 12s（浏览器 `ICE_TIMEOUT_MS` 同样 12s），等 TURN 分配地址但
+到点仍保留已有候选。Go 的 `CandidateType` 改为只看 nominated + succeeded 的选中对，
+避免别的候选对成功过就误报以为走了中继；浏览器 `getStats()` 用同一套判据，页面状态
+从"已直连"改口成"已经中继"。`p2p.New` 会记住这次有没有可用的 TURN：失败文案分别说
+"直连和中继都没走通"与"没有可用的中继"，不再笼统说一句需要中继。
+
+发送端、接收端（含后台信令桥）都在进房之后、`p2p.New` 之前调用 `FetchICE`；
+取不到只记日志并退回 `Options{}`（默认 STUN）。浏览器接收页在收到 offer 后
+`fetch("/ice?...")` 再 `new RTCPeerConnection({iceServers})`，失败同样退回公共 STUN。
 
 **浏览器当接收端**（`signal/src/receiver.ts`）：信令服务顺带托管一个页面 `/r?code=<短码>`，
 里面那段 JS 自己 `new RTCPeerConnection`、自己 `createAnswer`、自己解析同一套帧格式。
@@ -516,7 +536,7 @@ DO 只做纯转发（自己只发 `peer_joined` / `peer_left`）。免费计划�
 - **帧格式照抄** `internal/p2p/transfer.go`：小端 4 字节文件序号 + 32KB 数据，
   文本帧是 manifest / done。所以 `binary.LittleEndian` 与 `DataView.getUint32(0, true)` 必须成对；
 - **不做 trickle**：页面也要等 `iceGatheringState === "complete"` 再把 answer 发出去，
-  给 6 秒兜底（Go 端 `gatherBudget` 是 8 秒，留余量）。发早了 Go 会拿到一条没有候选的 answer；
+  给 12 秒兜底（Go 端 `gatherBudget` 同样是 12 秒）。发早了 Go 会拿到一条没有候选的 answer；
 - **角色固定**：发送方永远是装 Baozi 的那台（它有文件、也只有它能读磁盘），
   浏览器永远 `role=receiver`。所以 Go 侧不用改一行——它发 offer，浏览器回 answer；
 - **落盘是攒出来的**：页面把每个文件的块塞进 `Blob`，收完再 `a.download` 触发保存。
@@ -2683,6 +2703,4 @@ Release 正文 538 字节、0 个换行，客户端切行切不开，通知正�
 早先这里还留过两处调试代码：首帧往 `%TEMP%\mygo-show.txt`、`mygo-round.txt`
 写诊断，以及 `radius<=0` 时按 30px 兜底。后者会让传 `CornerRadius: 0` 的设置窗、
 互传窗也被切 30px 圆角——那是验证阶段的常量，不是设计，已经删掉；现在 0 就是直角。
-
-
 

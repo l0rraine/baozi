@@ -428,7 +428,7 @@ func bridgeSend(ctx context.Context, base string, sess *share.Session) (bool, er
 		}
 	}
 
-	peer, err := p2p.New(p2p.Options{})
+	peer, err := p2p.New(linkOptions(bctx, base, code, "sender"))
 	if err != nil {
 		return false, err
 	}
@@ -475,6 +475,25 @@ func bridgeSend(ctx context.Context, base string, sess *share.Session) (bool, er
 		return false, err
 	}
 	return true, nil
+}
+
+// linkOptions 取本次连接的 ICE 配置（含短期 TURN 凭证）。取不到不算致命：
+// 退回默认 STUN 只试直连，界面会按实际结果报"没有可用的中继"。
+func linkOptions(ctx context.Context, base, code, role string) p2p.Options {
+	cfg, err := p2p.FetchICE(ctx, base, code, role)
+	if err != nil {
+		log.Printf("跨网互传取中继配置失败（这次只试直连）: %v", err)
+		return p2p.Options{}
+	}
+	return p2p.Options{ICEServers: cfg.Servers}
+}
+
+// linkUpNote 是连上后的状态行。via 来自选中候选对，中继不能写成直连。
+func linkUpNote(via, action string) string {
+	if via == "relay" {
+		return "经中继已建立连接，开始" + action
+	}
+	return "直连已建立，开始" + action
 }
 
 // startRecv 是接收方入口：只认一个短码，通道不用选。
@@ -622,10 +641,10 @@ func (n *netShare) send(ctx context.Context, base string, paths []string, text, 
 
 	n.set(func() {
 		n.stage = p2pLinking
-		n.note = "对方进来了，正在交换连接信息"
+		n.note = "对方已进入房间，正在建立连接（直连优先，必要时自动走中继）"
 	})
 
-	peer, err := p2p.New(p2p.Options{})
+	peer, err := p2p.New(linkOptions(linkCtx, base, code, "sender"))
 	if err != nil {
 		n.fail(err)
 		return
@@ -664,14 +683,14 @@ func (n *netShare) send(ctx context.Context, base string, paths []string, text, 
 	}
 
 	if err := peer.WaitOpen(linkCtx); err != nil {
-		n.fail(fmt.Errorf("跨网直连没建立起来：%w", err))
+		n.fail(fmt.Errorf("跨网连接没建立起来：%w", err))
 		return
 	}
 	via := peer.CandidateType()
 	n.set(func() {
 		n.stage = p2pTransfer
 		n.via = via
-		n.note = "直连已建立，开始发送"
+		n.note = linkUpNote(via, "发送")
 	})
 
 	if err := p2p.Send(ctx, peer, paths, text, n.onProgress); err != nil {
@@ -723,7 +742,7 @@ func (n *netShare) recvP2P(ctx context.Context, code, dir string) {
 		n.note = "收到对方的连接信息，正在应答"
 	})
 
-	peer, err := p2p.New(p2p.Options{})
+	peer, err := p2p.New(linkOptions(linkCtx, n.win.signalBase(), code, "receiver"))
 	if err != nil {
 		n.fail(err)
 		return
@@ -739,16 +758,19 @@ func (n *netShare) recvP2P(ctx context.Context, code, dir string) {
 		n.fail(fmt.Errorf("跨网回连接信息失败：%w", err))
 		return
 	}
+	n.set(func() {
+		n.note = "已回复，正在建立连接（直连优先，必要时自动走中继）"
+	})
 
 	if err := peer.WaitOpen(linkCtx); err != nil {
-		n.fail(fmt.Errorf("跨网直连没建立起来：%w", err))
+		n.fail(fmt.Errorf("跨网连接没建立起来：%w", err))
 		return
 	}
 	via := peer.CandidateType()
 	n.set(func() {
 		n.stage = p2pTransfer
 		n.via = via
-		n.note = "直连已建立，开始接收"
+		n.note = linkUpNote(via, "接收")
 	})
 
 	paths, err := p2p.Receive(ctx, peer, dir, n.setText, n.onProgress)
@@ -793,7 +815,7 @@ func (s *shareWindow) signalPanel(c *ui.Context, t *ui.Theme) {
 			go s.testSignal()
 		}
 	})
-	ui.Text(c, "跨网只用它交换一次连接信息；两端连上后文件直连，一个字节都不经过它").
+	ui.Text(c, "信令只交换连接信息并签发短期中继凭证；能直连就直连，打不通自动走 TURN，文件不经过信令服务").
 		FontSize(11).TextColor(t.TextMuted)
 	s.signalResult(c, t)
 }

@@ -11,7 +11,8 @@
 //   4. 浏览器核对收齐后回复 received，用户仍需允许下载。
 //
 // 信令也是同一套：连 /ws?code=<6 位>&role=receiver，等 sender 的 offer，回 answer。
-// 两边都不做 trickle——把候选收全了再塞进 SDP 一次性发过去。
+// 两边都不做 trickle——把候选收全了再塞进 SDP 一次性发过去。建连前向信令
+// 服务要一份带短期 TURN 凭证的 ICE 配置，直连打不通时浏览器会自动改走中继。
 
 export const RECEIVER_HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -62,7 +63,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
 <div class="wrap">
   <div class="card">
     <h1>Baozi 跨网接收</h1>
-    <div class="sub">浏览器直接收，不装任何东西。文件走 WebRTC 直连，不经过这个网站。</div>
+    <div class="sub">浏览器直接收，不装任何东西。文件优先直连，打不通时自动经中继，本站不接触文件内容。</div>
 
     <div id="codeArea">
       <div class="code" id="codeText">------</div>
@@ -99,8 +100,9 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
 (function () {
   "use strict";
   var CHUNK_LIMIT = 512 * 1024 * 1024; // 单文件超过这个量就别攒内存了
-  var ICE_TIMEOUT_MS = 6000;           // 跟 Go 端的 gatherBudget（8s）留点余量
+  var ICE_TIMEOUT_MS = 12000;          // 与 Go 端的 gatherBudget 一致，TURN 分配地址也要等
   var OPEN_TIMEOUT_MS = 60000;
+  var DEFAULT_ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];
 
   var el = function (id) { return document.getElementById(id); };
   var dot = el("dot"), stateText = el("stateText");
@@ -121,6 +123,8 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
     dot.className = "dot" + (kind ? " " + kind : "");
   }
   function fail(text) {
+    if (settled) return;
+    settled = true;
     setState("连接失败", "bad");
     err.hidden = false;
     err.textContent = text;
@@ -154,6 +158,8 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
   var ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws?code=" + code + "&role=receiver");
   var pc = null, dc = null, manifest = null, parts = [], sizes = [], received = 0, total = 0;
   var opened = false;
+  var hasRelay = false;               // 这次拿到的 ICE 配置里有没有可用的 TURN
+  var settled = false;                // 已成功收完或已报失败，后面的超时/断开不再覆盖结论
   // finished 是"已经收到 done"的标志。此后连接断掉是正常的（对方发完就退出了），
   // 不能再把 connectionState 的 failed 当成错误盖到"已完成"上面。
   var finished = false;
@@ -178,15 +184,60 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
   };
 
   function answer(sdp) {
-    setState("收到对方的连接请求，正在回应…", "wait");
-    pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+    setState("收到对方的连接请求，正在准备回应…", "wait");
+    loadIce().then(function (iceServers) {
+      startAnswer(sdp, iceServers);
+    }).catch(function (e) {
+      fail("协商失败：" + (e && e.message ? e.message : e));
+    });
+  }
+
+  function isTurnURL(u) { return /^turns?:/i.test(String(u || "")); }
+
+  // 取服务端签发的 ICE 配置（含短期 TURN 凭证）。取不到不拦直连，退回公共 STUN。
+  function loadIce() {
+    if (typeof fetch !== "function") {
+      hasRelay = false;
+      return Promise.resolve(DEFAULT_ICE);
+    }
+    return fetch("/ice?code=" + encodeURIComponent(code) + "&role=receiver", { cache: "no-store" })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        var list = (j && Array.isArray(j.iceServers)) ? j.iceServers.filter(function (s) {
+          if (!s || !Array.isArray(s.urls) || !s.urls.length) return false;
+          var turn = s.urls.some(isTurnURL);
+          if (turn && (!s.username || !s.credential)) return false;
+          return s.urls.every(function (u) { return /^(stuns?|turns?):/i.test(String(u || "")); });
+        }) : [];
+        if (!list.length) throw new Error("empty iceServers");
+        hasRelay = list.some(function (s) { return s.urls.some(isTurnURL); });
+        return list;
+      })
+      .catch(function () {
+        hasRelay = false;
+        return DEFAULT_ICE;
+      });
+  }
+
+  function noLinkText() {
+    return hasRelay
+      ? "直连和中继都没走通（网络或防火墙拦了），稍后再试"
+      : "直连没建立起来（对称 NAT 或防火墙），当前信令服务没有可用的中继";
+  }
+
+  function startAnswer(sdp, iceServers) {
+    pc = new RTCPeerConnection({ iceServers: iceServers });
 
     pc.ondatachannel = function (e) {
       dc = e.channel;
       dc.binaryType = "arraybuffer";
       dc.onopen = function () {
         opened = true;
-        setState("已直连，开始接收", "ok");
+        setState("已连接，开始接收", "ok");
+        showLinkKind();
       };
       dc.onmessage = onData;
       dc.onclose = function () {
@@ -195,7 +246,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
     };
     pc.onconnectionstatechange = function () {
       if (finished) return; // 传完了断开是正常的，别再报错
-      if (pc.connectionState === "failed") fail("两端网络打不通（对称 NAT 或防火墙拦了）");
+      if (pc.connectionState === "failed") fail(noLinkText());
       if (pc.connectionState === "connected" && !opened) setState("已连上，等数据通道打开…", "ok");
     };
 
@@ -206,12 +257,37 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
       .then(function () {
         // 候选收全了再发：Go 端不做 trickle，它等的是一条完整的 answer。
         ws.send(JSON.stringify({ type: "answer", sdp: pc.localDescription.sdp }));
-        setState("已回复，等待打洞完成…", "wait");
+        setState("已回复，等待建立连接…", "wait");
         setTimeout(function () {
-          if (!opened) fail("60 秒没连上。多半是两端都在对称 NAT 后面，需要中继（还没做）");
+          if (!opened) fail("60 秒没连上：" + noLinkText());
         }, OPEN_TIMEOUT_MS);
       })
       .catch(function (e) { fail("协商失败：" + (e && e.message ? e.message : e)); });
+  }
+
+  // 看被选中的候选对是不是 TURN：失败过的直连候选、已成功但没被选中的对都不算。
+  function showLinkKind() {
+    if (!pc || typeof pc.getStats !== "function") return;
+    pc.getStats().then(function (stats) {
+      var cands = {}, pairs = [];
+      stats.forEach(function (s) {
+        if (!s) return;
+        if (s.type === "candidate-pair") pairs.push(s);
+        if (s.type === "local-candidate" || s.type === "remote-candidate") cands[s.id] = s;
+      });
+      var direct = false, relay = false;
+      pairs.forEach(function (pair) {
+        if (!pair.nominated || pair.state !== "succeeded") return;
+        var l = cands[pair.localCandidateId], r = cands[pair.remoteCandidateId];
+        if (!l || !r) return;
+        if (l.candidateType === "relay" || r.candidateType === "relay") relay = true;
+        else direct = true;
+      });
+      // 别把已经开始的接收进度盖回"开始接收"。
+      if (!opened || finished || stateText.textContent !== "已连接，开始接收") return;
+      if (relay && !direct) setState("已经中继，开始接收", "ok");
+      else if (direct) setState("已直连，开始接收", "ok");
+    }).catch(function () {});
   }
 
   function waitIce(pc) {
@@ -227,9 +303,9 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
   }
 
   function rejectTransfer(message) {
+    fail(message);
     finished = true;
     parts = [];
-    fail(message);
     dc.close();
   }
 
@@ -344,6 +420,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
       // 只发了一段文本：这已经是一次完整的传输，不是"什么也没收到"。
       if (gotText) {
         renderText();
+        settled = true;
         setState("收到一段文本", "ok");
         hint.textContent = "文本就在上面，点「复制」粘到别处就行；这个页面可以关掉了。";
         return;
@@ -351,6 +428,7 @@ export const RECEIVER_HTML = `<!DOCTYPE html>
       fail("对方什么也没发过来");
       return;
     }
+    settled = true;
     setState("接收完成，等保存", "ok");
     fill.style.width = "100%";
     bytes.textContent = fmt(received) + "（" + manifest.length + " 个文件）";

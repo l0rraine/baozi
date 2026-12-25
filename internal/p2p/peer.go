@@ -17,8 +17,9 @@ const (
 
 	dataChannelLabel = "baozi"
 	// gatherBudget 是等候选地址收集完的上限。STUN 正常 1 秒左右就回来了，
-	// 网络差或者要过 TURN 时慢一些；到点就用手上已有的候选先走。
-	gatherBudget = 8 * time.Second
+	// TURN 要分配中继地址、多个端口还会分别超时，所以给到 12 秒；
+	// 到点不抛弃已收到的候选，直连候选不会因为中继慢而被拖住。
+	gatherBudget = 12 * time.Second
 )
 
 // TURN 是中继兜底：两头都打不通（对称 NAT、公司网络）时，数据从这里转一手。
@@ -33,8 +34,13 @@ type TURN struct {
 type Options struct {
 	STUN []string
 	TURN *TURN
+	// ICEServers 是信令服务签发的完整 ICE 配置（含短期 TURN 凭证），
+	// 由 FetchICE 拿回来；与 STUN/TURN 可以同时用。TURN 不可用时留空。
+	ICEServers []ICEServer
 	// HostOnly 只收集本机地址，供测试里两个进程直连用，不打 STUN。
 	HostOnly bool
+	// relayOnly 强制只收中继候选；只给测试验证"直连打不通也能连"用。
+	relayOnly bool
 }
 
 // Peer 是一条 WebRTC 连接 + 一条可靠有序的 DataChannel。
@@ -46,6 +52,9 @@ type Peer struct {
 	pc  *webrtc.PeerConnection
 	dc  *webrtc.DataChannel
 	cfg Options
+	// relay 表示这次连接配了可用的 TURN。失败文案要据此区分"网打不通"
+	// 和"连中继也没走通"，不能让用户去查一个根本没配的中继。
+	relay bool
 
 	mu   sync.Mutex
 	open bool
@@ -68,7 +77,7 @@ type Peer struct {
 
 // New 建一条连接。offer 方和 answer 方都要先调它。
 func New(o Options) (*Peer, error) {
-	if len(o.STUN) == 0 && o.TURN == nil && !o.HostOnly {
+	if len(o.STUN) == 0 && len(o.ICEServers) == 0 && o.TURN == nil && !o.HostOnly {
 		o.STUN = []string{DefaultSTUN}
 	}
 
@@ -83,7 +92,21 @@ func New(o Options) (*Peer, error) {
 			Credential: o.TURN.Credential,
 		})
 	}
+	for _, s := range o.ICEServers {
+		if len(s.URLs) == 0 {
+			continue
+		}
+		cfg.ICEServers = append(cfg.ICEServers, webrtc.ICEServer{
+			URLs:           s.URLs,
+			Username:       s.Username,
+			Credential:     s.Credential,
+			CredentialType: webrtc.ICECredentialTypePassword,
+		})
+	}
 
+	if o.relayOnly {
+		cfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	}
 	pc, err := webrtc.NewPeerConnection(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("建 WebRTC 连接失败：%w", err)
@@ -96,6 +119,7 @@ func New(o Options) (*Peer, error) {
 		failCh: make(chan error, 1),
 		msgs:   make(chan webrtc.DataChannelMessage, 256),
 		done:   make(chan struct{}),
+		relay:  (o.TURN != nil && len(o.TURN.URLs) > 0 && o.TURN.Username != "" && o.TURN.Credential != "") || usableRelay(o.ICEServers),
 	}
 
 	// answer 方不主动建通道，靠这个回调拿到对面开的那条。
@@ -106,13 +130,20 @@ func New(o Options) (*Peer, error) {
 		case webrtc.PeerConnectionStateConnected:
 			// 通道的 open 才是真的能发数据，这里只做失败上报。
 		case webrtc.PeerConnectionStateFailed:
-			p.fail(errors.New("直连失败：两端网络都没打通（对称 NAT 或防火墙），需要中继兜底"))
+			p.fail(connectionFailed(p.relay))
 		case webrtc.PeerConnectionStateClosed:
 			p.fail(errors.New("连接已关闭"))
 		}
 	})
 
 	return p, nil
+}
+
+func connectionFailed(haveRelay bool) error {
+	if haveRelay {
+		return errors.New("连接失败：直连和中继都没走通（网络或防火墙拦了）")
+	}
+	return errors.New("直连失败：两端网络没打通（对称 NAT 或防火墙），且没有可用的中继")
 }
 
 func (p *Peer) attach(dc *webrtc.DataChannel) {
@@ -252,26 +283,38 @@ func (p *Peer) Channel() *webrtc.DataChannel {
 }
 
 // CandidateType 报告本次连接用的是哪一类候选（host / srflx / relay）。
-// 直连成功时用它是为了在界面上诚实地说明"数据有没有绕道服务器"。
+// 连上后用它是为了在界面上诚实地说明"数据有没有绕道中继"。
 func (p *Peer) CandidateType() string {
 	stats := p.pc.GetStats()
+	candidates := map[string]webrtc.ICECandidateStats{}
+	var pairs []webrtc.ICECandidatePairStats
 	for _, s := range stats {
-		if pair, ok := s.(webrtc.ICECandidatePairStats); ok {
-			if pair.State != webrtc.StatsICECandidatePairStateSucceeded && pair.Nominated == false {
-				continue
-			}
-			for _, cs := range stats {
-				cand, ok := cs.(webrtc.ICECandidateStats)
-				if !ok {
-					continue
-				}
-				if cand.ID == pair.LocalCandidateID || cand.ID == pair.RemoteCandidateID {
-					if cand.CandidateType == webrtc.ICECandidateTypeRelay {
-						return "relay"
-					}
-				}
-			}
+		switch v := s.(type) {
+		case webrtc.ICECandidateStats:
+			candidates[v.ID] = v
+		case webrtc.ICECandidatePairStats:
+			pairs = append(pairs, v)
 		}
+	}
+	relay := false
+	for _, pair := range pairs {
+		// 只认真正被选中、已成功的候选对。别的候选对成功过不代表数据走它。
+		if !pair.Nominated || pair.State != webrtc.StatsICECandidatePairStateSucceeded {
+			continue
+		}
+		local, lok := candidates[pair.LocalCandidateID]
+		remote, rok := candidates[pair.RemoteCandidateID]
+		if !lok || !rok {
+			continue
+		}
+		if local.CandidateType != webrtc.ICECandidateTypeRelay &&
+			remote.CandidateType != webrtc.ICECandidateTypeRelay {
+			return "direct"
+		}
+		relay = true
+	}
+	if relay {
+		return "relay"
 	}
 	return "direct"
 }

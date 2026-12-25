@@ -429,15 +429,21 @@ func (s *shareWindow) hint() string {
 			if sn.role == "receiver" {
 				return "正在找这个短码：先在同一局域网里问，找不到再走跨网"
 			}
-			return "短码已生成，等对方输进来就开始直连"
+			return "短码已生成，等对方输进来就开始建连"
 		case p2pLinking:
 			if sn.channel == "lan" {
 				return "局域网里找到了，正在取文件清单"
 			}
-			return "对方进来了，正在打洞建连"
+			return "正在建立跨网连接：直连优先，打不通自动走中继"
 		case p2pTransfer:
 			if sn.channel == "lan" {
 				return "正在从局域网里那台机器上取，不经过任何服务器"
+			}
+			if sn.via == "relay" {
+				if sn.role == "receiver" {
+					return "正在经中继接收"
+				}
+				return "正在经中继发送"
 			}
 			if sn.role == "receiver" {
 				return "正在直连接收"
@@ -455,7 +461,7 @@ func (s *shareWindow) hint() string {
 	case s.mode == shareRecv:
 		return "输对方的短码就行：先在局域网里找，找不到会自动改走跨网"
 	case s.way == wayP2P:
-		return "跨网直连：两端各跑一个 Baozi，用同一个 6 位短码配对，文件不经过云盘"
+		return "跨网互传：两端各跑一个 Baozi，直连优先、打不通自动走中继，文件不经过云盘"
 	default:
 		return "局域网直连，不经过云端；浏览器打开链接能下，装了 Baozi 的输码也能收"
 	}
@@ -560,7 +566,7 @@ func (s *shareWindow) wayPicker(c *ui.Context, t *ui.Theme) {
 		})
 		ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 			s.wayCard(c, t, wayLAN, glyphLan, "局域网", "对方免安装", "浏览器直接下")
-			s.wayCard(c, t, wayP2P, glyphWan, "跨网", "双方都装 Baozi", "打洞直连")
+			s.wayCard(c, t, wayP2P, glyphWan, "跨网", "双方都装 Baozi", "直连优先 · 中继兜底")
 		})
 		ui.Text(c, s.wayHint()).FontSize(11).TextColor(t.TextMuted)
 	})
@@ -620,7 +626,7 @@ func (s *shareWindow) wayCard(c *ui.Context, t *ui.Theme, w int, ic *ui.SVG, tit
 // 打不通怎么办），不再重复"对方免安装""双方都装"。
 func (s *shareWindow) wayHint() string {
 	if s.way == wayP2P {
-		return "先打洞直连，打不通再经中继，文件不落任何服务器"
+		return "先打洞直连，打不通自动走 TURN 中继，文件经加密中转、不落任何服务器"
 	}
 	return "文件夹自动打包成 zip，浏览器打开链接就能下"
 }

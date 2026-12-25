@@ -2,11 +2,13 @@
   "name": "baozi-signal",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Baozi 跨网互传的信令服务（Cloudflare Worker + Durable Object）",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
-    "tail": "wrangler tail"
+    "tail": "wrangler tail",
+    "test": "node --test receiver.test.mjs ice.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250109.0",

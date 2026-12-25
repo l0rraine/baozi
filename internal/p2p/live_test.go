@@ -68,7 +68,7 @@ func TestLiveSignal(t *testing.T) {
 			}
 		}
 
-		peer, err := New(Options{})
+		peer, err := New(liveOptions(t, ctx, base, code, "receiver"))
 		if err != nil {
 			recvDone <- res{err}
 			return
@@ -115,7 +115,7 @@ func TestLiveSignal(t *testing.T) {
 	}
 	t.Log("对方已进入房间")
 
-	peer, err := New(Options{})
+	peer, err := New(liveOptions(t, ctx, base, code, "sender"))
 	if err != nil {
 		t.Fatalf("建连接失败：%v", err)
 	}
@@ -162,4 +162,17 @@ func TestLiveSignal(t *testing.T) {
 		t.Fatalf("内容不一致：%q", string(got))
 	}
 	t.Log("真机联调通过：信令 → STUN → 直连 → 文件落地")
+}
+
+// liveOptions 走一遍生产 /ice（房间两端都在线时才能取）。没配 TURN 的
+// 部署会拿到 STUN-only，配了则拿到 relay=true 的短期凭证。
+func liveOptions(t *testing.T, ctx context.Context, base, code, role string) Options {
+	t.Helper()
+	cfg, err := FetchICE(ctx, base, code, role)
+	if err != nil {
+		t.Logf("%s 取 /ice 失败，退回默认 STUN：%v", role, err)
+		return Options{}
+	}
+	t.Logf("%s 取到 ICE 配置：%d 组，relay=%v", role, len(cfg.Servers), cfg.Relay)
+	return Options{ICEServers: cfg.Servers}
 }

@@ -15,8 +15,9 @@ import (
 	"github.com/coder/websocket"
 )
 
-// 信令服务只负责把两端的"名片"（SDP + ICE 候选）互相转一次，
-// 之后文件走 WebRTC 直连，连一个字节都不过服务器。
+// 信令服务负责把两端的"名片"（SDP + ICE 候选）互相转一次，并按房间签发
+// 短期 TURN 凭证。能直连就直连，打不通时数据经 Cloudflare TURN 中转，
+// 信令 Worker 自己始终看不到文件内容。
 //
 // 短码就是房间名：发送方生成它、连上去；接收方输同一个码连进来，
 // 两边在 Worker 的同一个 Durable Object 实例里配对。
@@ -172,18 +173,9 @@ func validCode(c string) bool { return code.Valid(c) }
 
 // Health 探一下服务在不在，给设置页的"测试"按钮用。
 func Health(ctx context.Context, base string) error {
-	b := strings.TrimRight(strings.TrimSpace(base), "/")
-	if b == "" {
-		return errors.New("还没填信令服务地址")
-	}
-	switch {
-	case strings.HasPrefix(b, "wss://"):
-		b = "https://" + strings.TrimPrefix(b, "wss://")
-	case strings.HasPrefix(b, "ws://"):
-		b = "http://" + strings.TrimPrefix(b, "ws://")
-	case strings.HasPrefix(b, "https://"), strings.HasPrefix(b, "http://"):
-	default:
-		return fmt.Errorf("信令地址要以 https:// 开头：%s", base)
+	b, err := httpBase(base)
+	if err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b+"/health", nil)
 	if err != nil {
@@ -198,6 +190,24 @@ func Health(ctx context.Context, base string) error {
 		return fmt.Errorf("信令服务返回 HTTP %d（地址对吗）", resp.StatusCode)
 	}
 	return nil
+}
+
+// httpBase 把用户填的信令地址规整成 http(s) 底址。
+func httpBase(base string) (string, error) {
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" {
+		return "", errors.New("还没填信令服务地址")
+	}
+	switch {
+	case strings.HasPrefix(b, "wss://"):
+		return "https://" + strings.TrimPrefix(b, "wss://"), nil
+	case strings.HasPrefix(b, "ws://"):
+		return "http://" + strings.TrimPrefix(b, "ws://"), nil
+	case strings.HasPrefix(b, "https://"), strings.HasPrefix(b, "http://"):
+		return b, nil
+	default:
+		return "", fmt.Errorf("信令地址要以 https:// 开头：%s", base)
+	}
 }
 
 // Send 发一条消息给对端（服务端会转发）。

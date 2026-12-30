@@ -2439,17 +2439,66 @@ func (a *application) stopCornerTimer() {
 	a.panelMu.Unlock()
 }
 
+// clearFrostSnapshot 丢弃与旧分辨率绑定的桌面底片和磨砂图，下次显示时按新分辨率重抓。
+func (a *application) clearFrostSnapshot() {
+	a.deskHalf = nil
+	a.frostBase = nil
+	a.frostSmall = nil
+	a.frost = nil
+	a.screenW, a.screenH, a.screenX, a.screenY = 0, 0, 0, 0
+	a.frostGen++
+}
+
+// clampWindowToWorkArea 把可见窗口夹回最近显示器的新工作区，避免分辨率变小后留在屏外。
+func clampWindowToWorkArea(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	pw, ph := w.Size()
+	x, y := w.Position()
+	if pw <= 0 || ph <= 0 {
+		return
+	}
+	near := mygo.Screen.DisplayNearestPoint(mygo.Point{X: x + pw/2, Y: y + ph/2})
+	nx, ny := clampPanelTo(x, y, pw, ph, near.WorkArea)
+	if nx != x || ny != y {
+		w.SetPosition(nx, ny)
+	}
+}
+
+// canRecaptureForSub 判断分辨率变化时某个可见子窗能不能抓一张干净的桌面底片：
+// 主面板必须收着，而且屏上不能有其他自家窗口（WDA_EXCLUDEFROMCAPTURE 只能排除
+// 本次 except 这一个子窗，别的子窗会留在底片里）。
+func canRecaptureForSub(a *application, g *subGlass) bool {
+	if a == nil || g == nil || a.panelUp.Load() {
+		return false
+	}
+	return a.selfWindowOnScreen(g, false) == ""
+}
+
 // onDisplaysChanged 在 Windows 分辨率、显示器增减或缩放比例变化时刷新状态。
 func (a *application) onDisplaysChanged() {
 	mygo.RunOnMain(func() {
 		a.scale = screenScale()
 		a.stopCornerTimer()
+		// 没有任何自家窗口在屏上时，直接清掉旧分辨率的快照/磨砂图，
+		// 下次打开自然按新分辨率重抓，既不脏也不留过期尺寸。
+		if a.selfWindowOnScreen(nil, false) == "" {
+			a.clearFrostSnapshot()
+		}
 		if !a.panelUp.Load() {
 			a.hideShadow()
 			a.deskHalf = nil
 		} else {
+			// 分辨率变化时系统可能顺手挪动或钳位面板：先标记进入稳定期，
+			// 避免 OnMove 把被动位置写回 config.json 覆盖用户的自定义位置。
+			a.panelMu.Lock()
+			a.panelPlaceAt = time.Now()
+			a.panelMu.Unlock()
 			a.hideShadow()
-			a.refreshGlass()
+			clampWindowToWorkArea(a.panel)
+			// 这里刻意不调 refreshGlass()：主面板此刻正在屏上，而 MyGoSurface 子窗
+			// 无法被 WDA_EXCLUDEFROMCAPTURE 排除，重抓只会把面板自身截进玻璃底片。
 			a.applyRoundRegion()
 			a.refreshBacking(true)
 			if a.panel != nil {
@@ -2468,6 +2517,18 @@ func (a *application) onDisplaysChanged() {
 			if !g.pane.visible || !g.pane.hostShown {
 				g.hideShadow()
 				continue
+			}
+			if a.updateWin != nil && g == a.updateWin.glass {
+				a.updateWin.fit()
+				a.updateWin.placeBottomRight()
+			} else {
+				clampWindowToWorkArea(g.win)
+			}
+			// 主面板收着、屏上只剩这一个子窗时，可以干净地重抓一次：
+			// 不设 needCleanSnap 的话 ensureFrost() 看到旧的 frostBase 就不重抓，
+			// 子窗会继续拿旧分辨率的磨砂图和坐标原点（分辨率变小后尤其明显）。
+			if canRecaptureForSub(a, g) {
+				g.needCleanSnap = true
 			}
 			g.refresh(true)
 			if g.win != nil {
@@ -2592,7 +2653,7 @@ func (a *application) panelGeometryChanged() {
 		return
 	}
 	a.panelMu.Unlock()
-	if !a.panel.IsVisible() {
+	if !a.panelUp.Load() || !a.panel.IsVisible() {
 		// 面板收起来之后它还会被系统挪一下（实测：隐藏几秒后位置会漂走）。
 		// 那不是用户拖的，记进去就等于每唤出一次把位置改一次。
 		log.Printf("面板几何: 隐藏状态下的移动 %d,%d，忽略", x, y)

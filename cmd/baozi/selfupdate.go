@@ -82,10 +82,26 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(msg string, pct 
 		return fmt.Errorf("建临时目录失败：%v", err)
 	}
 
-	progress("正在下载 "+snap.Tag+"…", -1)
-	zipPath := filepath.Join(stage, "update.zip")
-	// 下载给 5 分钟：这个包十来兆，但用户可能正在走代理/慢网。
-	dctx, dcancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// zip 的 .part 放在跨进程复用的缓存目录，GitHub 中途断线、甚至程序被关掉再开，
+	// 下次都能从已下的字节接着下，不必从头再来。
+	cacheDir, err := update.DownloadCacheDir()
+	if err != nil {
+		return fmt.Errorf("建下载缓存目录失败：%v", err)
+	}
+	update.PruneCache(cacheDir, 7*24*time.Hour)
+	zipPath := update.CachePath(cacheDir, snap.ZipURL)
+	resumed := update.PartSize(zipPath)
+	if resumed > 0 {
+		writeUpdateLog("发现未下完的断点：%.1f MB，准备续传", float64(resumed)/(1<<20))
+	}
+	startMsg := "正在下载 " + snap.Tag + "…"
+	if resumed > 0 {
+		startMsg += "（续传）"
+	}
+	progress(startMsg, -1)
+	// 总时限给 15 分钟：GitHub 偶发断流时下载器内部会按 0.5~6 秒退避重试并续传，
+	// 慢网/代理下也不至于一次抖动就整轮作废。
+	dctx, dcancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	n, err := update.DownloadWithProgress(dctx, snap.ZipURL, zipPath, func(done, total int64) {
 		if total > 0 {
 			pct := float64(done) * 100 / float64(total)
@@ -100,6 +116,11 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(msg string, pct 
 	})
 	dcancel()
 	if err != nil {
+		left := update.PartSize(zipPath)
+		if left > 0 {
+			writeUpdateLog("下载失败（已留 %.1f MB 断点）：%v", float64(left)/(1<<20), err)
+			return fmt.Errorf("下载失败：%v（已保留断点，点「立即更新」可续传）", err)
+		}
 		writeUpdateLog("下载失败：%v", err)
 		return fmt.Errorf("下载失败：%v", err)
 	}
@@ -110,6 +131,9 @@ func applyUpdate(snap updateSnapshot, exe string, progress func(msg string, pct 
 		writeUpdateLog("解压失败：%v", err)
 		return fmt.Errorf("解压失败：%v", err)
 	}
+	// 安装包已解开到本次 stage（脚本跑完会删掉），缓存里的 zip 不必再留；
+	// 失败时的 .part / .meta 不会被这一行碰到。
+	_ = os.Remove(zipPath)
 
 	script := filepath.Join(stage, "apply-update.ps1")
 	// 必须带 UTF-8 BOM：Windows PowerShell 5.1 读 .ps1 时，没有 BOM 就按 ANSI(GBK)

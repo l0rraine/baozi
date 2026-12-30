@@ -85,13 +85,7 @@ func installShadowFollower(w *mygo.Window, g *subGlass) {
 func (f *shadowFollower) proc(hwnd, msg, wparam, lparam, id, data uintptr) uintptr {
 	switch msg {
 	case wmActivate, wmNcActivate:
-		// 激活状态一变，客户区那一帧可能就没人管了：实测点别的窗口让设置窗失活之后，
-		// 窗口本体和投影层都还在屏上（IsWindowVisible 都是 true、MyGoSurface 尺寸也对），
-		// 客户区却一个像素都不画 —— 用户看到的就是"只剩边框和阴影"的空框，
-		// 再点回去也点不动。原因是我们这套是**按需推帧**（show / 挪位 / 拖完才
-		// FrameNow），合成表面一旦被系统清掉，没有任何人把它画回来。
-		// 所以这里状态一变就重烘一次底图、重摆一次投影、立刻推一帧。
-		if f.glass != nil {
+		if f.glass != nil && f.glass.pane.visible && f.glass.pane.hostShown {
 			f.glass.refresh(true)
 			f.glass.refreshShadow()
 			if f.win != nil {
@@ -142,6 +136,13 @@ func (f *shadowFollower) proc(hwnd, msg, wparam, lparam, id, data uintptr) uintp
 			f.win.FrameNow()
 		}
 	case wmMove:
+		if f.glass == nil || !f.glass.pane.visible || !f.glass.pane.hostShown {
+			if f.glass != nil {
+				f.glass.hideShadow()
+			}
+			r, _, _ := procDefSubclass.Call(hwnd, msg, wparam, lparam, id, data)
+			return r
+		}
 		if f.drag {
 			// 系统拖动中：投影跟着走、底图按位移整体平移、每帧推上屏。
 			if cx, cy, _, _ := win.WindowRectPixels(f.host); cx != 0 || cy != 0 {

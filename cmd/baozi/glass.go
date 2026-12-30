@@ -298,6 +298,10 @@ func (a *application) selfWindowOnScreen(except *subGlass, ownPanel bool) string
 		a.share.glass != except && a.share.glass.pane.visible {
 		return "文件互传窗"
 	}
+	if a.updateWin != nil && a.updateWin.glass != nil &&
+		a.updateWin.glass != except && a.updateWin.glass.pane.visible {
+		return "更新弹窗"
+	}
 	return ""
 }
 
@@ -1217,6 +1221,9 @@ func (a *application) selfCaptureWindows() []uintptr {
 	}
 	if a.share != nil {
 		hosts = append(hosts, a.share.win)
+	}
+	if a.updateWin != nil {
+		hosts = append(hosts, a.updateWin.win)
 	}
 	out := make([]uintptr, 0, len(hosts)*2)
 	for _, w := range hosts {

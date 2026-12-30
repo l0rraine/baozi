@@ -1087,9 +1087,9 @@ func (s *Shadow) ForceShow() bool {
 	return wasVisible
 }
 
-// Hide 收起阴影层。同样按**真实可见性**决定要不要调 ShowWindow：
-// 缓存标志说"已经藏起来了"、窗口其实还亮着的话，就会在桌面上留一块孤零零的影
-// （面板藏了、影还在，用户会以为程序没退干净）。
+// Hide 收起阴影层。这里和 ForceShow 一样无条件调 ShowWindow(SW_HIDE)：
+// 分层窗口在分辨率切换或合成状态变化时 IsWindowVisible 可能返回假值，
+// 用它当早退门控会在桌面上留下一圈孤零零的阴影框。
 func (s *Shadow) Hide() {
 	if s == nil || s.hwnd == 0 {
 		return
@@ -1097,9 +1097,6 @@ func (s *Shadow) Hide() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.shown = false
-	if vis, _, _ := procIsWindowVisible.Call(s.hwnd); vis == 0 {
-		return
-	}
 	procShowWindow.Call(s.hwnd, swHide)
 }
 

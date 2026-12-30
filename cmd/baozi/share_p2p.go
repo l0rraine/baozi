@@ -811,7 +811,7 @@ func (s *shareWindow) signalPanel(c *ui.Context, t *ui.Theme) {
 			}
 			s.refresh()
 		}
-		if ui.Button(c, "测试").Clicked() {
+		if ui.Button(c, "测试").Disabled(s.signalTest == signalTesting).Clicked() {
 			go s.testSignal()
 		}
 	})
@@ -903,14 +903,14 @@ func (s *shareWindow) p2pFlow(c *ui.Context, t *ui.Theme, sn netSnap) {
 		}
 		ui.Row(c).Gap(20).AlignItems(ui.Start).Children(func() {
 			if s.qr != nil && pageURL != "" {
-				ui.Column(c).Padding(8).Radius(10).Background(t.Surface).Children(func() {
+				ui.Column(c).Padding(8).Radius(10).Background(ui.RGB(255, 255, 255)).Children(func() {
 					ui.Image(c, s.qr).Size(140, 140)
 				})
 			}
 			ui.Column(c).Grow(1).Gap(8).Children(func() {
 				ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "短码").FontSize(12).TextColor(t.TextMuted)
-					ui.Text(c, sn.code).FontSize(28).Bold()
+					ui.Text(c, "短码").FontSize(fsBody).TextColor(t.TextMuted)
+					ui.Text(c, formatShareCode(sn.code)).FontSize(28).Bold()
 					if ui.Button(c, s.copyLabel(c, sn.code, "复制", "已复制")).Clicked() {
 						mygo.Clipboard.WriteText(sn.code)
 						s.status = "短码已复制"
@@ -932,7 +932,8 @@ func (s *shareWindow) p2pFlow(c *ui.Context, t *ui.Theme, sn netSnap) {
 			})
 		})
 		if len(s.list()) > 0 {
-			s.itemsBlock(c, t, "正在发送", "")
+			// 跨网发送一旦开始，清单就已经作为快照读走，中途不允许增删。
+			s.itemsBlock(c, t, "正在发送", "", false)
 		}
 	}
 
@@ -953,10 +954,10 @@ func (s *shareWindow) p2pFlow(c *ui.Context, t *ui.Theme, sn netSnap) {
 			if sn.prog.Total > 0 {
 				ratio = float64(sn.prog.Done) / float64(sn.prog.Total)
 			}
-			ui.Progress(c, ratio).Width(520)
+			ui.Progress(c, ratio).WidthPercent(100)
 			ui.Text(c, fmt.Sprintf("%s / %s　%s",
 				humanSize(sn.prog.Done), humanSize(sn.prog.Total), shortName(sn.prog.File))).
-				FontSize(11).TextColor(t.TextMuted).SingleLine()
+				FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 		}
 	case p2pDone, p2pFailed:
 		color := t.Text

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"baozi/internal/history"
+	"baozi/internal/p2p"
 	"baozi/internal/search"
+	"baozi/internal/share"
 	"baozi/internal/update"
 	"baozi/internal/version"
 
@@ -234,5 +236,40 @@ func TestUIAuditShots(t *testing.T) {
 		tr.Frame()
 		tr.Frame()
 		save("panel-menu", tr)
+	}
+
+	// 9. 文件互传窗口：空闲发送、待发文件、接收、跨网传输中。
+	{
+		a := testApp(t)
+		s := &shareWindow{app: a}
+		tr := ui.NewTester(s.view, 760, 680)
+		tr.Frame()
+		save("share-send-idle", tr)
+
+		s.pick = pickFiles
+		s.pending = []share.Item{
+			{Path: `D:\docs\季度报告.pdf`, Name: "季度报告.pdf", Size: 2457600},
+			{Path: `D:\work\photos`, Name: "photos", Dir: true},
+		}
+		tr.Frame()
+		save("share-send-files", tr)
+
+		s.mode = shareRecv
+		tr.Frame()
+		save("share-recv-idle", tr)
+
+		s.mode = shareSend
+		s.net = &netShare{
+			win:     s,
+			role:    "sender",
+			code:    "k7m2xq",
+			stage:   p2pTransfer,
+			channel: "p2p",
+			via:     "direct",
+			note:    "直连已建立，开始发送",
+			prog:    p2p.Progress{Done: 3145728, Total: 7340032, File: `D:\docs\季度报告.pdf`},
+		}
+		tr.Frame()
+		save("share-p2p-transfer", tr)
 	}
 }

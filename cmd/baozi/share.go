@@ -75,6 +75,10 @@ type shareWindow struct {
 
 	// pickingDir 防连点：目录选择框是异步的，第二次点击别再弹一个。
 	pickingDir atomic.Bool
+
+	// prevMode 用于切到「接收」页时自动聚焦短码输入框。
+	prevMode  int
+	joinInput ui.Handle
 }
 
 // ttlChoices 是链接有效期可选项，默认 1 小时。
@@ -132,6 +136,9 @@ func newShareWindow(a *application) *shareWindow {
 		// 尺寸变了底图必须整张重烘；缩放期间先收起投影（每帧重画 layered 位图
 		// 是缩放卡顿的老来源），停手后由 view 里的 refreshShadow 补回来。
 		s.glass.hideShadow()
+		if !s.glass.pane.visible || !s.glass.pane.hostShown {
+			return
+		}
 		s.glass.refresh(true)
 	})
 	s.win.OnClose(func(e *mygo.CloseEvent) {
@@ -312,7 +319,8 @@ func (s *shareWindow) view(c *ui.Context) {
 		// 添加顺序定），直接平铺在同一层会把它下面所有内容盖住。
 		ui.Overlay(c, func() {
 			page := ui.Column(c).Absolute().Left(0).Top(0).Size(pw, ph).
-				Radius(float32(glassClipRadius)).Clip()
+				Radius(float32(glassClipRadius)).Clip().
+				Background(settingsCanvas(t))
 			// 整窗都是拖入落点：从资源管理器拖文件/文件夹进来，等于点了对应的
 			// 「添加文件 / 添加文件夹」。落点必须挂在内容这一层（Overlay 里的
 			// 内容列），挂在外层 Column 上不在命中链里，drop 找不着它。
@@ -386,12 +394,12 @@ func pickName(pick int) string {
 func (s *shareWindow) body(c *ui.Context, t *ui.Theme) {
 	s.ensureNet()
 	// 不带 DragWindow()：见 settings.go 同处的说明，拖动交给 subdrag.go。
-	ui.Row(c).Padding(20, 24, 12, 24).Gap(12).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Padding(16, 24, 12, 24).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, "文件互传").FontSize(20).Bold()
-			ui.Text(c, s.hint()).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, "文件互传").FontSize(fsWindow).Bold()
+			ui.Text(c, s.hint()).FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 		})
-		if ui.Button(c, "✕ 关闭").Clicked() {
+		if ui.Button(c, "关闭").Radius(8).Clicked() {
 			if s.win != nil {
 				s.win.Hide()
 			}
@@ -403,6 +411,12 @@ func (s *shareWindow) body(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).Padding(0, 24).Children(func() {
 		ui.Tabs(c, &s.mode, "发送", "接收")
 	})
+	if s.mode != s.prevMode {
+		s.prevMode = s.mode
+		if s.mode == shareRecv && s.win != nil {
+			s.win.Update(func() { s.joinInput.Focus() })
+		}
+	}
 	ui.Divider(c)
 
 	ui.Scroll(c).Grow(1).Children(func() {
@@ -496,39 +510,56 @@ func (s *shareWindow) pickBlock(c *ui.Context, t *ui.Theme) {
 	text := strings.TrimSpace(s.textDraft)
 	ui.Column(c).Gap(8).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "要发的东西").FontSize(14).Bold()
+			ui.Text(c, "要发的东西").FontSize(fsLead).Bold()
 			switch {
 			case s.pick == pickText && text != "":
 				ui.Text(c, fmt.Sprintf("%d 字", len([]rune(text)))).
-					FontSize(11).TextColor(t.TextMuted)
+					FontSize(fsCaption).TextColor(t.TextMuted)
 			case len(s.pending) > 0:
 				ui.Text(c, fmt.Sprintf("%d 项 · %s", len(s.pending), humanSize(sumSize(s.pending)))).
-					FontSize(11).TextColor(t.TextMuted)
+					FontSize(fsCaption).TextColor(t.TextMuted)
+			}
+			ui.Spacer(c)
+			if len(s.pending) > 0 {
+				if ui.Button(c, "清空").Clicked() {
+					s.pending = nil
+					s.pick = pickNone
+					s.status = "已清空待发列表"
+					s.refresh()
+				}
 			}
 		})
+		modeBtn := func(label string, active bool) ui.Element {
+			b := ui.Button(c, label).Radius(8)
+			if active {
+				b.TextColor(t.Text).Background(t.Accent.Alpha(0.18)).
+					BorderWidth(1).BorderColor(t.Accent.Alpha(0.5))
+			}
+			return b
+		}
 		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "添加文件").Clicked() {
+			if modeBtn("添加文件", s.pick == pickFiles).Clicked() {
 				go s.pickFiles()
 			}
-			if ui.Button(c, "添加文件夹").Clicked() {
+			if modeBtn("添加文件夹", s.pick == pickFolders).Clicked() {
 				go s.pickFolder()
 			}
-			if ui.Button(c, "发一段文本").Clicked() {
+			if modeBtn("发一段文本", s.pick == pickText).Clicked() {
 				s.startText()
 			}
 		})
 
 		switch s.pick {
 		case pickText:
-			ui.TextArea(c, &s.textDraft).Height(96).FontSize(12).
+			ui.TextArea(c, &s.textDraft).Height(96).FontSize(fsBody).
 				Placeholder("贴一条命令、一个地址、一段口令…… 对方在页面里点一下就复制走了")
 		case pickFiles, pickFolders:
 			for _, it := range s.pending {
-				s.itemRow(c, t, it)
+				s.itemRow(c, t, it, true)
 			}
 		default:
-			ui.Text(c, "一次只发一种：挑几个文件、挑一个文件夹，或者发一段文本；也可以把文件或文件夹直接拖进窗口。").
-				FontSize(12).TextColor(t.TextMuted)
+			ui.Text(c, "选择文件、文件夹或一段文本；也可直接将文件拖入窗口。").
+				FontSize(fsBody).TextColor(t.TextMuted)
 		}
 	})
 }
@@ -559,16 +590,12 @@ func (s *shareWindow) startText() {
 // 进窗口先回答「这次怎么发」，再往下才是发什么。
 func (s *shareWindow) wayPicker(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Gap(8).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "怎么发").FontSize(14).Bold()
-			ui.Text(c, "两种方式只差一件事：对方要不要装 Baozi").
-				FontSize(11).TextColor(t.TextMuted)
-		})
+		ui.Text(c, "怎么发").FontSize(fsLead).Bold()
 		ui.Row(c).WidthPercent(100).Gap(10).Children(func() {
 			s.wayCard(c, t, wayLAN, glyphLan, "局域网", "对方免安装", "浏览器直接下")
 			s.wayCard(c, t, wayP2P, glyphWan, "跨网", "双方都装 Baozi", "直连优先 · 中继兜底")
 		})
-		ui.Text(c, s.wayHint()).FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, s.wayHint()).FontSize(fsCaption).TextColor(t.TextMuted)
 	})
 }
 
@@ -579,10 +606,10 @@ func (s *shareWindow) wayPicker(c *ui.Context, t *ui.Theme) {
 // 副标题走省略号，而不是把右边那张顶出窗口外。
 func (s *shareWindow) wayCard(c *ui.Context, t *ui.Theme, w int, ic *ui.SVG, title, sub, note string) {
 	on := s.way == w
-	bg, border := t.Surface, ui.Transparent
-	iconBg, iconFg := t.Background, t.TextMuted
+	bg, border := settingsCard(t), t.Border.Alpha(0.45)
+	iconBg, iconFg := t.Surface, t.TextMuted
 	if on {
-		bg, border = t.Accent.Alpha(0.16), t.Accent.Alpha(0.55)
+		bg, border = t.Accent.Alpha(0.14), t.Accent.Alpha(0.5)
 		iconBg, iconFg = t.Accent, t.AccentText
 	}
 	row := ui.Row(c).Grow(1).Shrink(1).Height(64).Padding(11, 13).Gap(11).
@@ -654,20 +681,20 @@ func (s *shareWindow) recvPage(c *ui.Context, t *ui.Theme) {
 	typed := len(share.NormalizeCode(s.net.joinCode))
 
 	// 码是这页唯一的主角：给它一张自己的卡片，别让它在空白页面上飘着。
-	ui.Column(c).Background(t.Surface).Radius(10).Padding(18).Gap(10).Children(func() {
+	ui.Column(c).Background(settingsCard(t)).Radius(10).Padding(18).Gap(10).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, fmt.Sprintf("对方的 %d 位短码", share.CodeLen)).
-				FontSize(12).TextColor(t.TextMuted).Grow(1)
+				FontSize(fsBody).TextColor(t.TextMuted).Grow(1)
 			// 差几位一目了然，省得对着输入框数。
 			if typed > 0 {
-				ui.Text(c, fmt.Sprintf("%d / %d", typed, share.CodeLen)).FontSize(11).
+				ui.Text(c, fmt.Sprintf("%d / %d", typed, share.CodeLen)).FontSize(fsCaption).
 					TextColor(t.TextMuted)
 			}
 		})
-		ui.TextInput(c, &s.net.joinCode).FontSize(24).SingleLine().Width(260).
+		ui.TextInput(c, &s.net.joinCode).Bind(&s.joinInput).FontSize(24).SingleLine().Width(260).
 			Placeholder("k7m2xq")
-		ui.Text(c, "粘进来会自动清掉空格和用不上的字符，只认小写字母和 2-9").
-			FontSize(11).TextColor(t.TextMuted)
+		ui.Text(c, "粘贴时自动忽略空格与无效字符，不区分大小写").
+			FontSize(fsCaption).TextColor(t.TextMuted)
 	})
 	s.tip(c, t, "对方只发了局域网链接的话，用浏览器打开那条链接就行", true)
 }
@@ -686,15 +713,16 @@ func (s *shareWindow) lanActive(c *ui.Context, t *ui.Theme) {
 
 	ui.Row(c).Gap(20).AlignItems(ui.Start).Children(func() {
 		// 二维码在左、短码在右：多数人拿手机是扫的，先看见码。
+		// 二维码本体是白底黑点，统一用白底衬框，深色模式下也不会像灰框套白块。
 		if s.qr != nil {
-			ui.Column(c).Padding(8).Radius(10).Background(t.Surface).Children(func() {
+			ui.Column(c).Padding(8).Radius(10).Background(ui.RGB(255, 255, 255)).Children(func() {
 				ui.Image(c, s.qr).Size(140, 140)
 			})
 		}
 		ui.Column(c).Grow(1).Gap(8).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "短码").FontSize(12).TextColor(t.TextMuted)
-				ui.Text(c, s.session.Token()).FontSize(28).Bold()
+				ui.Text(c, "短码").FontSize(fsBody).TextColor(t.TextMuted)
+				ui.Text(c, formatShareCode(s.session.Token())).FontSize(28).Bold()
 				if ui.Button(c, s.copyLabel(c, s.session.Token(), "复制", "已复制")).Clicked() {
 					mygo.Clipboard.WriteText(s.session.Token())
 					s.status = "短码已复制"
@@ -704,7 +732,7 @@ func (s *shareWindow) lanActive(c *ui.Context, t *ui.Theme) {
 				ui.Text(c, fmt.Sprintf("%s 后失效（%s）",
 					remainText(s.session.Remaining()),
 					s.session.ExpiresAt().Format("15:04"))).
-					FontSize(11).TextColor(t.TextMuted).Grow(1).TextAlign(ui.End)
+					FontSize(fsCaption).TextColor(t.TextMuted).Grow(1).TextAlign(ui.End)
 			})
 			s.copyBox(c, t, url, "复制链接", "链接已复制")
 			s.tip(c, t, fmt.Sprintf("装了 Baozi 的一方输这 %d 位码直接收，别的设备扫码或开链接就能下", share.CodeLen), false)
@@ -712,7 +740,7 @@ func (s *shareWindow) lanActive(c *ui.Context, t *ui.Theme) {
 		})
 	})
 
-	s.itemsBlock(c, t, "正在分享", "")
+	s.itemsBlock(c, t, "正在分享", "", true)
 }
 
 // copyBox 是「一条链接」的待遇：浅底框里放地址，复制按钮贴在右边，点完自己
@@ -727,7 +755,8 @@ func (s *shareWindow) copyBox(c *ui.Context, t *ui.Theme, text, label, done stri
 	if copied {
 		label2 = done
 	}
-	ui.Row(c).AlignItems(ui.Center).Radius(8).Background(t.Surface).
+	ui.Row(c).AlignItems(ui.Center).Radius(8).Background(settingsCard(t)).
+		BorderWidth(1).BorderColor(t.Border.Alpha(0.45)).
 		Padding(3, 4, 3, 10).Children(func() {
 		ui.Text(c, text).FontSize(13).SingleLine().Grow(1)
 		if ui.Button(c, label2).Clicked() {
@@ -1059,55 +1088,74 @@ func (s *shareWindow) refresh() {
 	}
 }
 
-// itemsBlock 是「正在分享」这一块：标题 + 数量体积 + 一堆条目。
-// 链接已经在跑的时候还能往里加东西，所以标题下面带两个添加入口——
-// 空闲态的那三个入口在 pickBlock 里，两个地方的分工不同。
-func (s *shareWindow) itemsBlock(c *ui.Context, t *ui.Theme, title, empty string) {
+// formatShareCode 把 6 位短码拆成 3+3 显示，方便口头念给对方；复制时仍用原始无空格串。
+func formatShareCode(code string) string {
+	r := []rune(code)
+	if len(r) == 6 {
+		return string(r[:3]) + " " + string(r[3:])
+	}
+	return code
+}
+
+// itemsBlock 是「正在分享 / 正在发送」这一块：标题 + 数量体积 + 条目列表。
+// mutable=true 时允许中途继续添加/移除（局域网链接支持）；跨网传输清单是快照，
+// 传 false 隐藏修改入口避免误解。
+func (s *shareWindow) itemsBlock(c *ui.Context, t *ui.Theme, title, empty string, mutable bool) {
 	items := s.list()
 	ui.Column(c).Gap(8).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, title).FontSize(14).Bold()
+			ui.Text(c, title).FontSize(fsLead).Bold()
 			if len(items) > 0 {
 				ui.Text(c, fmt.Sprintf("%d 项 · %s", len(items), humanSize(sumSize(items)))).
-					FontSize(11).TextColor(t.TextMuted)
+					FontSize(fsCaption).TextColor(t.TextMuted)
 			}
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "添加文件").Clicked() {
-				go s.pickFiles()
-			}
-			if ui.Button(c, "添加文件夹").Clicked() {
-				go s.pickFolder()
-			}
-		})
+		if mutable {
+			ui.Row(c).Gap(8).Children(func() {
+				if ui.Button(c, "添加文件").Clicked() {
+					go s.pickFiles()
+				}
+				if ui.Button(c, "添加文件夹").Clicked() {
+					go s.pickFolder()
+				}
+			})
+		}
 		if len(items) == 0 {
 			if empty != "" {
-				ui.Text(c, empty).FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, empty).FontSize(fsBody).TextColor(t.TextMuted)
 			}
 			return
 		}
 		for _, it := range items {
-			s.itemRow(c, t, it)
+			s.itemRow(c, t, it, mutable)
 		}
 	})
 }
 
-// itemRow 是一个条目：名字一行，类型和体积一行，右边一个移除。
-func (s *shareWindow) itemRow(c *ui.Context, t *ui.Theme, it share.Item) {
+// itemRow 是一个条目：类型图标、名字、体积，以及可选的移除按钮。
+func (s *shareWindow) itemRow(c *ui.Context, t *ui.Theme, it share.Item, mutable bool) {
 	path, name, size, dir := it.Path, it.Name, it.Size, it.Dir
-	kind := "文件"
+	ic := glyphFile
+	meta := "文件"
 	if dir {
-		kind = "文件夹"
+		ic = glyphDir
+		meta = "文件夹"
 	}
-	ui.Row(c).Padding(8, 12).Gap(12).AlignItems(ui.Center).Radius(10).
-		Background(t.Surface).Children(func() {
+	ui.Row(c).Padding(8, 12).Gap(10).AlignItems(ui.Center).Radius(10).
+		Background(settingsCard(t)).Children(func() {
+		ui.Icon(c, ic).Size(18, 18).TextColor(t.TextMuted).Shrink(0)
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
-			ui.Text(c, name).FontSize(13).SingleLine()
-			ui.Text(c, kind+" · "+humanSize(size)).FontSize(11).TextColor(t.TextMuted)
+			ui.Text(c, name).FontSize(fsBody).SingleLine()
+			ui.Text(c, meta).FontSize(fsCaption).TextColor(t.TextMuted)
 		})
-		if ui.Button(c, "移除").Clicked() {
-			s.remove(path)
-			s.refresh()
+		if !dir || size > 0 {
+			ui.Text(c, humanSize(size)).FontSize(fsCaption).TextColor(t.TextMuted).Shrink(0)
+		}
+		if mutable {
+			if ui.Button(c, "移除").Clicked() {
+				s.remove(path)
+				s.refresh()
+			}
 		}
 	})
 }

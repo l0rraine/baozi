@@ -173,6 +173,9 @@ func newSettingsWindow(a *application) *settingsWindow {
 		// 尺寸变了底图必须整张重烘（子窗不走平移快路径）。缩放期间先把投影收起来：
 		// 每帧重画一张 layered 位图是缩放卡顿的老来源，停手后再补。
 		s.glass.hideShadow()
+		if !s.glass.pane.visible || !s.glass.pane.hostShown {
+			return
+		}
 		s.glass.refresh(true)
 	})
 	s.win.OnClose(func(e *mygo.CloseEvent) {
@@ -409,13 +412,14 @@ func (s *settingsWindow) body(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, "改动保存后立即生效").FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 		})
 		// 隐藏了窗口按钮，得自己给一个关到托盘的口子。
-		if ui.Button(c, "关闭").Clicked() {
+		if ui.Button(c, "关闭").Radius(8).Clicked() {
 			s.win.Hide()
 			if s.glass != nil {
 				s.glass.hide()
 			}
 		}
 	})
+	ui.Divider(c)
 
 	// 左右两栏：左边是设置项，右边是实际内容。栏与栏之间不再画 1px 分隔线 ——
 	// 画布底色加左右两块的留白已经把分区说清楚了，多一条线只会更"旧"。
@@ -475,7 +479,7 @@ func (s *settingsWindow) sectionsColumn(c *ui.Context, t *ui.Theme) {
 	jumped := s.navJump >= 0
 	scroll := ui.Scroll(c).TrackScroll(&s.track).Grow(1)
 	scroll.Children(func() {
-		ui.Column(c).Padding(12, 0, 16, 0).Gap(gapSection).Children(func() {
+		ui.Column(c).Padding(12, 0, 160, 0).Gap(gapSection).Children(func() {
 			s.section(c, t, secHotkey, func() { s.hotkeySection(c, t) })
 			s.section(c, t, secAppearance, func() { s.appearanceSection(c, t) })
 			s.section(c, t, secFollow, func() { s.followSection(c, t) })
@@ -994,9 +998,13 @@ func (s *settingsWindow) commandsPage(c *ui.Context, t *ui.Theme) {
 						return
 					}
 					lst := ui.List(c, &s.cmdList, len(s.cmds), func(i int) {
+						subColor := t.TextMuted
+						if i == s.cmdSel {
+							subColor = t.AccentText.Alpha(0.82)
+						}
 						ui.Column(c).Padding(6, 10).Radius(6).Gap(2).Children(func() {
 							ui.Text(c, s.cmds[i].Name).FontSize(fsBody).SingleLine()
-							ui.Text(c, strings.Join(s.cmds[i].Keywords(), " · ")).FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
+							ui.Text(c, strings.Join(s.cmds[i].Keywords(), " · ")).FontSize(fsCaption).TextColor(subColor).SingleLine()
 						})
 					}).Grow(1)
 					if lst.Changed() {
@@ -1296,19 +1304,29 @@ func sliderRow(c *ui.Context, t *ui.Theme, label string, value *float64) {
 	})
 }
 
-// appearanceSection 是面板外观：圆角、玻璃不透明度、投影，各自"开关 + 程度"。
+// appearanceSection 是玻璃外观：圆角、玻璃透明度、投影，各自"开关 + 程度"。
 //
-// 只影响主面板，不影响设置窗和文件互传窗：那两个是 mygo 的系统玻璃窗口，
-// 形状由系统管；面板是整窗自绘的（见 glass.go / backing.go），因此这三项都能自己调。
+// 三块玻璃窗口（主面板、设置窗、文件互传窗以及更新弹窗）都走自绘底图，
+// 保存后由 applyAppearanceNow() 统一刷新。
 func (s *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
 	ui.Column(c).Gap(gapBlock).Children(func() {
 		sectionTitle(c, t, "界面外观", "")
-		// 三项横向并排：它们互不相干、各自只有一句标签，竖着排会白占两行。
-		ui.Row(c).Gap(24).AlignItems(ui.Center).Children(func() {
-			toggleRow(c, t, &s.radiusOn, "圆角")
-			toggleRow(c, t, &s.opacityOn, "透明度")
-			toggleRow(c, t, &s.shadowOn, "投影")
-		})
+		// 三项各占一行（开关 + 滑杆 + 数值读数）；关掉时收起滑杆但保留数值。
+		degreeRow := func(on *bool, label string, val *float64, lo, hi float64, unit string) {
+			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Checkbox(c, on, label).Width(110)
+				if *on {
+					ui.Slider(c, val, lo, hi).Grow(1)
+					*val = math.Round(*val)
+					ui.Text(c, fmt.Sprintf("%.0f %s", *val, unit)).FontSize(fsCaption).TextColor(t.TextMuted).Width(64).TextAlign(ui.End)
+				} else {
+					ui.Text(c, "已关闭").FontSize(fsCaption).TextColor(t.TextMuted)
+				}
+			})
+		}
+		degreeRow(&s.radiusOn, "圆角", &s.radiusVal, 0, config.MaxPanelRadius, "DIP")
+		degreeRow(&s.opacityOn, "透明度", &s.opacityVal, 0, 100, "%")
+		degreeRow(&s.shadowOn, "投影", &s.shadowVal, 0, 100, "%")
 		// 图标大小也归这里：它改的是"面板长什么样"，不是"搜什么、怎么排"。
 		s.iconSizeRow(c, t)
 	})

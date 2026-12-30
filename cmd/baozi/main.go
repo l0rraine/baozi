@@ -405,6 +405,7 @@ type application struct {
 	// 提交的矩形只在下一帧读得到，所以和固定卡一样走 Handle）。标题和行都按
 	// 出现顺序编号：一个 Handle 一帧只能绑一个元素，两段标题得各用各的。
 	homeBox          ui.Handle
+	footerBox        ui.Handle
 	homeTitleHandles []*ui.Handle
 	homeRowHandles   []*ui.Handle
 	homeTitleUsed    int
@@ -1074,9 +1075,20 @@ func (a *application) emptyHome(c *ui.Context, t *ui.Theme) {
 			ui.Column(c).Gap(gapRow).Children(func() {
 				sample := func(text, what string) {
 					ui.Row(c).Gap(gapBlock).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, text).FontSize(fsCaption).TextColor(t.TextMuted).
+						chip := ui.Text(c, text).FontSize(fsCaption).TextColor(t.TextMuted).
 							Padding(3, 7).Radius(5).Background(t.Surface).
-							Width(56).TextAlign(ui.Center)
+							BorderWidth(1).BorderColor(t.Border.Alpha(0.6)).
+							Width(56).TextAlign(ui.Center).Cursor(ui.CursorPointer).
+							OnClick(func() {
+								a.query = text
+								a.refilter()
+								if a.panel != nil {
+									a.panel.Update(func() { a.input.Focus() })
+								}
+							})
+						if chip.Hovered() {
+							chip.Background(t.SurfaceHover).TextColor(t.Text)
+						}
 						ui.Text(c, what).FontSize(fsBody).TextColor(t.TextMuted).SingleLine()
 					})
 				}
@@ -1106,8 +1118,13 @@ func (a *application) homeGrid(c *ui.Context) {
 		// 段标题行的高度也量一下：它带 10/3 的上下内边距，字一换高度就变，
 		// 估出来的数会让"一屏放几行"差出小半行。
 		section := func(title string) {
-			el := ui.Text(c, title).FontSize(fsCaption).TextColor(t.TextMuted).
-				Padding(10, 18, 3, 18).Bind(a.homeTitleHandle())
+			el := ui.Row(c).Gap(5).AlignItems(ui.Center).Padding(10, 18, 3, 18).
+				Bind(a.homeTitleHandle()).Children(func() {
+				if title == "已固定" {
+					ui.Icon(c, glyphPin).FontSize(11).TextColor(t.TextMuted)
+				}
+				ui.Text(c, title).FontSize(fsCaption).TextColor(t.TextMuted)
+			})
 			if h := el.Bounds().H; h > 0 {
 				a.homeTitleH = h
 			}
@@ -1277,7 +1294,7 @@ func (a *application) card(c *ui.Context, i int) {
 		bg = t.Accent.Alpha(0.22)
 	}
 	col := ui.Column(c).Width(a.cellWidth()).Padding(6, 4).Gap(6).AlignItems(ui.Center).Radius(12).
-		Background(bg).
+		Background(bg).Cursor(ui.CursorPointer).
 		OnClick(func() {
 			a.chosen = i
 			a.open()
@@ -1417,11 +1434,34 @@ func hasContainingFolder(r search.Result) bool {
 // emptyResult 是搜不到东西时的构图：和首页空态同一套——图标、一句结论、
 // 一句"那该怎么办"。四种失败原因各自说清（正则写错、通配写错、正则无命中、
 // 通配无命中），写错的那两种用 Warning 标出来：错的是输入，不是搜索结果。
+// friendlyRegexErr 把 Go regexp/syntax 的常见英文错误翻成简短中文。
+func friendlyRegexErr(msg string) string {
+	switch {
+	case strings.Contains(msg, "missing closing )"):
+		return "缺少右括号 )"
+	case strings.Contains(msg, "missing closing ]"):
+		return "缺少右方括号 ]"
+	case strings.Contains(msg, "missing argument to repetition operator"):
+		return "重复符号 * / + / ? 前缺少表达式"
+	case strings.Contains(msg, "invalid nested repetition operator"):
+		return "重复符号不能直接嵌套"
+	case strings.Contains(msg, "invalid escape sequence"):
+		return "存在无效的转义序列"
+	case strings.Contains(msg, "invalid character class range"):
+		return "字符集范围无效"
+	case strings.Contains(msg, "unexpected )"):
+		return "有多余的右括号 )"
+	case strings.Contains(msg, "invalid named capture"):
+		return "命名分组语法无效"
+	}
+	return msg
+}
+
 func (a *application) emptyResult(c *ui.Context, t *ui.Theme) {
 	title, hint, fg := "没有匹配项", "", t.Text
 	switch {
 	case a.regexOn && a.patternErr != "":
-		title, hint, fg = "正则表达式无效", a.patternErr, t.Warning
+		title, hint, fg = "正则表达式无效", friendlyRegexErr(a.patternErr), t.Warning
 	case a.regexOn:
 		title, hint = "没有文件名命中这个正则", "正则只认文件名的字面，不走拼音和模糊"
 	case search.HasGlob(a.query) && a.patternErr != "":
@@ -1481,9 +1521,16 @@ func (a *application) footer(c *ui.Context) {
 	// 两个字（上一版就是这样）。所以按"最常用、最猜不出来"的顺序分层撤：
 	// 700 以上四条全摆，600~699 撤掉「复制路径」（右键菜单里标着这个键），
 	// 600 以下一条都不摆，只留状态和两个入口。
+	// 用实际渲染宽度决定是否收起键帽：测试与拖边缩放中途，a.panelSize()
+	// 可能还是配置默认宽度，导致窄窗下右侧「设置 / 互传」被挤出屏幕。
 	w, _ := a.panelSize()
+	if rw := a.footerBox.Bounds(c).W; rw > 0 {
+		w = int(rw)
+	} else if rw := c.Root().Bounds().W; rw > 0 {
+		w = int(rw)
+	}
 	showHints, showCopy := w >= 600, w >= 700
-	ui.Row(c).Padding(9, 18).Gap(6).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Bind(&a.footerBox).Padding(9, 18).Gap(6).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, a.footerText()).FontSize(fsCaption).TextColor(t.TextMuted).Grow(1).SingleLine()
 		if showHints {
 			a.keyCap(c, "Enter", "打开")
@@ -1557,14 +1604,14 @@ func (a *application) keyCap(c *ui.Context, key, what string) {
 func (a *application) row(c *ui.Context, i int) {
 	r := a.results[i]
 	t := c.Theme()
-	// Pane 的选中态是"整行浅色胶囊 + 细边"，不是整块高饱和填充。
+	// 磨砂玻璃上的选中态：柔和半透明强调底 + 克制细边，避免高饱和硬蓝框。
 	bg, border := ui.Transparent, ui.Transparent
 	if i == a.chosen {
-		bg = t.Accent.Alpha(0.16)
-		border = t.Accent.Alpha(0.5)
+		bg = t.Accent.Alpha(0.13)
+		border = t.Accent.Alpha(0.32)
 	}
 	row := ui.Row(c).Padding(9, 12).MarginY(2).Gap(12).AlignItems(ui.Center).Radius(10).
-		Background(bg).BorderWidth(1).BorderColor(border).
+		Background(bg).BorderWidth(1).BorderColor(border).Cursor(ui.CursorPointer).
 		OnClick(func() {
 			// 鼠标点一下就打开：之前这里没有任何点击处理，点了像没反应。
 			a.chosen = i
@@ -1577,7 +1624,14 @@ func (a *application) row(c *ui.Context, i int) {
 				ui.Text(c, r.Name).TextColor(t.Text).FontSize(fsLead).Bold().SingleLine().Tooltip(r.Name)
 				ui.Text(c, r.Hint).FontSize(fsCaption).TextColor(t.TextMuted).SingleLine()
 			})
-			ui.Text(c, badge(r)).FontSize(fsCaption).TextColor(t.TextMuted)
+			if b := badge(r); b != "" {
+				badgeBg := t.Surface
+				if i == a.chosen {
+					badgeBg = t.Accent.Alpha(0.10)
+				}
+				ui.Text(c, b).FontSize(fsCaption).TextColor(t.TextMuted).
+					Padding(2, 7).Radius(5).Background(badgeBg).Shrink(0)
+			}
 		})
 	// 悬停即选中，和首页卡片一致：鼠标扫过哪一行，Enter 就打开哪一行。
 	a.hoverSelect(row, i)
@@ -2375,10 +2429,81 @@ func (a *application) placePanel(x, y int) {
 	time.AfterFunc(panelSettle/2, func() { a.panel.SetPosition(x, y) })
 }
 
+// stopCornerTimer 停掉缩放收尾定时器，避免面板隐藏或分辨率变化后延迟把投影框又画回来。
+func (a *application) stopCornerTimer() {
+	a.panelMu.Lock()
+	if a.cornerTimer != nil {
+		a.cornerTimer.Stop()
+		a.cornerTimer = nil
+	}
+	a.panelMu.Unlock()
+}
+
+// onDisplaysChanged 在 Windows 分辨率、显示器增减或缩放比例变化时刷新状态。
+func (a *application) onDisplaysChanged() {
+	mygo.RunOnMain(func() {
+		a.scale = screenScale()
+		a.stopCornerTimer()
+		if !a.panelUp.Load() {
+			a.hideShadow()
+			a.deskHalf = nil
+		} else {
+			a.hideShadow()
+			a.refreshGlass()
+			a.applyRoundRegion()
+			a.refreshBacking(true)
+			if a.panel != nil {
+				a.panel.Update(func() {})
+			}
+			a.refreshShadow()
+		}
+		for _, g := range []*subGlass{
+			subGlassOfSettings(a),
+			subGlassOfShare(a),
+			subGlassOfUpdate(a),
+		} {
+			if g == nil {
+				continue
+			}
+			if !g.pane.visible || !g.pane.hostShown {
+				g.hideShadow()
+				continue
+			}
+			g.refresh(true)
+			if g.win != nil {
+				g.win.Update(func() {})
+			}
+			g.refreshShadow()
+		}
+	})
+}
+
+func subGlassOfSettings(a *application) *subGlass {
+	if a.settings == nil {
+		return nil
+	}
+	return a.settings.glass
+}
+
+func subGlassOfShare(a *application) *subGlass {
+	if a.share == nil {
+		return nil
+	}
+	return a.share.glass
+}
+
+func subGlassOfUpdate(a *application) *subGlass {
+	if a.updateWin == nil {
+		return nil
+	}
+	return a.updateWin.glass
+}
+
 // hidePanel 收起面板时连阴影层一起收：阴影是另一个独立窗口，面板藏起来它不会
 // 自己消失（实测会孤零零留在桌面上，还会被下一次唤出的桌面取色采进去）。
 func (a *application) hidePanel() {
 	a.panelUp.Store(false)
+	a.stopCornerTimer()
 	a.hideShadow()
 	a.panel.Hide()
 	// 半分辨率整屏快照只在"面板开着"这段时间有用（四角弧外要按当前位置裁），
@@ -2404,6 +2529,10 @@ func (a *application) finishResize() {
 	start := time.Now()
 	var dRegion, dCorners, dShadow, dBack time.Duration
 	mygo.RunOnMain(func() {
+		if !a.panelUp.Load() {
+			a.hideShadow()
+			return
+		}
 		t := time.Now()
 		a.applyRoundRegion()
 		dRegion = time.Since(t)
@@ -2905,15 +3034,20 @@ func (a *application) applyAppearanceNow() {
 func (a *application) ready() {
 	a.icons = map[string]*ui.Bitmap{}
 	// 面板这块玻璃的共享状态。name 留空：日志保持原来的 "玻璃: 底图 …" 字样
-	// （子窗那边是 "玻璃: 设置 底图 …"）。gate 是 nil —— 面板不靠 visible/hostShown
-	// 门控投影，它的开关是 panelUp 和 hidePanel 里的显式调用。
-	a.pane = paneState{ap: a, spec: a.panelShadowSpec}
+	// （子窗那边是 "玻璃: 设置 底图 …"）。gate 绑定 panelUp —— 防止分辨率变化或
+	// 延迟收尾定时器在面板隐藏后把独立阴影窗口重新摆回屏幕上。
+	a.pane = paneState{
+		ap:   a,
+		spec: a.panelShadowSpec,
+		gate: func() bool { return a.panelUp.Load() },
+	}
 	// 阴影层先建好（隐藏状态）。放在最前面：后面的窗口初始化里不会用到它，
 	// 但唤出时一定要有，晚建的话第一帧就没影。
 	a.pane.shadow = win.NewShadow()
 	// 显示器缩放只能在 mygo 起来之后问（App 初始化前调 Screen.Displays 会 panic），
-	// 所以放这里算一次缓存住，视图里不再现问。
+	// 所以放这里算一次缓存住，视图里不再现问；分辨率/DPI 变化时由 onDisplaysChanged 更新。
 	a.scale = screenScale()
+	mygo.Screen.OnDisplaysChanged(a.onDisplaysChanged)
 
 	// 面板尺寸用配置里的值（默认 720×480）。它不再能靠拖边缘改 —— 见下面
 	// Resizable 的说明；要改大小直接改配置。
@@ -2949,6 +3083,11 @@ func (a *application) ready() {
 	// 下次启动按这个尺寸建窗。不用 mygo 的 StateKey——那个只在窗口真正关闭时落盘，
 	// 而 Baozi 平时"关闭"只是隐藏（OnClose 里 PreventDefault），记不住。
 	a.panel.OnResize(func() {
+		if !a.panelUp.Load() {
+			a.stopCornerTimer()
+			a.hideShadow()
+			return
+		}
 		t0 := time.Now()
 		a.uiTick.Store(t0.UnixNano())
 		a.dragUntil.Store(t0.Add(600 * time.Millisecond).UnixNano())
@@ -3007,6 +3146,10 @@ func (a *application) ready() {
 	})
 	// 拖面板本身（见 view 里给根容器挂的 DragWindow）同样停手 800ms 后记位置。
 	a.panel.OnMove(func() {
+		if !a.panelUp.Load() {
+			a.hideShadow()
+			return
+		}
 		a.uiTick.Store(time.Now().UnixNano())
 		a.dragUntil.Store(time.Now().Add(600 * time.Millisecond).UnixNano())
 		// 自绘拖动（dragwin.go）自己会按目标位置烘图、挪窗口、提交一帧，位置和

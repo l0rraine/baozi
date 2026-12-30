@@ -54,9 +54,10 @@ func newUpdateWindow(a *application) *updateWindow {
 		DisableResize:     true,
 		DisableMinimize:   true,
 		DisableMaximize:   true,
-		// 右下角的小对话框不进任务栏、不挡别的窗口。
+		// 右下角的小对话框不进任务栏、也不强行置顶遮挡其他窗口；
+		// 点外部失焦或按 Esc 即可收起。
 		SkipTaskbar: true,
-		AlwaysOnTop: true,
+		AlwaysOnTop: false,
 		Content:     ui.View(u.view),
 	})
 	u.glass = a.newSubGlass(u.win, "更新")
@@ -66,7 +67,17 @@ func newUpdateWindow(a *application) *updateWindow {
 			return
 		}
 		u.glass.hideShadow()
+		if !u.glass.pane.visible || !u.glass.pane.hostShown {
+			return
+		}
 		u.glass.refresh(true)
+	})
+	u.win.OnBlur(func() {
+		// 下载/替换途中不自动收起，方便继续看进度；其他情况失焦即关。
+		if u.app != nil && u.app.upd.snapshot().Installing {
+			return
+		}
+		u.hide()
 	})
 	u.win.OnClose(func(e *mygo.CloseEvent) {
 		if a.quitting.Load() {
@@ -157,15 +168,18 @@ func (u *updateWindow) placeBottomRight() {
 // 向上取整余量。
 func updateDialogHeight(snap updateSnapshot) int {
 	lineBody := float32(fsBody) * 4.0 / 3.0
-	headerH := float32(fsLead)*4.0/3.0 + 4 + float32(fsCaption)*4.0/3.0
+	headerH := float32(fsLead) * 4.0 / 3.0
+	if snap.Newer {
+		headerH += 4 + float32(fsCaption)*4.0/3.0
+	}
 
 	// 与 body() 里的子元素一一对应（Spacer 和底部按钮行另算）。
 	items := []float32{headerH}
 	if snap.Newer {
 		if notes := notesPreview(snap.Notes, 6); notes != "" {
-			items = append(items, 1) // Divider
-			lines := wrappedLineCount(notes, updateWinW-80, fsBody)
-			items = append(items, float32(lines)*lineBody)
+			lines := wrappedLineCount(notes, updateWinW-88, fsBody)
+			// 更新日志包在一张浅色卡片里：上下 padding 20。
+			items = append(items, float32(lines)*lineBody*1.12+20)
 		}
 	}
 	if status := updateDialogStatus(snap); status != "" {
@@ -247,8 +261,13 @@ func (u *updateWindow) view(c *ui.Context) {
 		c.Root().Background(t.Background)
 	}
 
+	if c.Shortcut(0, ui.KeyEscape) {
+		u.hide()
+	}
+
 	if u.glass == nil {
-		ui.Column(c).Fill().Padding(16, 20).Children(func() { u.body(c, t) })
+		// body() 自带 Padding(16, 20)，这里不再重复套一层。
+		ui.Column(c).Fill().Children(func() { u.body(c, t) })
 		return
 	}
 	ui.Column(c).Fill().Children(func() {
@@ -263,53 +282,97 @@ func (u *updateWindow) view(c *ui.Context) {
 	})
 }
 
+// splitProgressStatus 把 "正在下载 v0.5.8… 42%（3.0/7.0 MB）" 拆成主状态和右对齐括号明细。
+func splitProgressStatus(s string) (main, detail string) {
+	i := strings.Index(s, "（")
+	if i < 0 || !strings.HasSuffix(s, "）") {
+		return s, ""
+	}
+	return strings.TrimSpace(s[:i]), strings.TrimSuffix(s[i+len("（"):], "）")
+}
+
 // body 是弹窗内容：版本标题 → 更新日志 → 状态/进度 → 底部更新按钮。
 func (u *updateWindow) body(c *ui.Context, t *ui.Theme) {
 	snap := u.app.upd.snapshot()
 	ui.Column(c).Fill().Padding(16, 20).Gap(gapBlock).Children(func() {
 		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, updateDialogTitle(snap)).FontSize(fsLead).Bold().SingleLine()
-			ui.Text(c, "当前版本 "+version.Display()).FontSize(fsCaption).
-				TextColor(t.TextMuted).SingleLine()
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, updateDialogTitle(snap)).FontSize(fsLead).Bold().SingleLine()
+				if !snap.Newer && !snap.Busy && !snap.Installing && snap.Err == "" && !snap.At.IsZero() {
+					ui.Text(c, "已是最新").FontSize(fsCaption).TextColor(t.TextMuted).
+						Padding(2, 7).Radius(99).Background(t.Surface)
+				}
+			})
+			if snap.Newer {
+				ui.Text(c, "当前版本 "+version.Display()).FontSize(fsCaption).
+					TextColor(t.TextMuted).SingleLine()
+			}
 		})
 
-		if snap.Newer {
-			if notes := notesPreview(snap.Notes, 6); notes != "" {
-				ui.Divider(c)
-				ui.Text(c, notes).FontSize(fsBody).TextColor(t.TextMuted)
-			}
-		}
+		ui.Scroll(c).Grow(1).Children(func() {
+			ui.Column(c).Gap(gapBlock).Children(func() {
+				if snap.Newer {
+					if notes := notesPreview(snap.Notes, 6); notes != "" {
+						truncated := strings.HasSuffix(notes, "\n…")
+						if truncated {
+							notes = strings.TrimSuffix(notes, "\n…")
+						}
+						ui.Column(c).Padding(10, 12).Gap(6).Radius(8).
+							Background(settingsCard(t)).
+							BorderWidth(1).BorderColor(t.Border.Alpha(0.45)).Children(func() {
+							ui.Text(c, notes).FontSize(fsBody).TextColor(t.TextMuted).LineHeight(1.4)
+							if truncated && snap.PageURL != "" {
+								if link := ui.Link(c, "查看完整日志", ""); link.Clicked() {
+									openExternal(snap.PageURL)
+								}
+							}
+						})
+					}
+				}
 
-		if status := updateDialogStatus(snap); status != "" {
-			ui.Text(c, status).FontSize(fsBody).SingleLine().
-				TextColor(updateStatusColor(t, snap))
-		}
-		if snap.Installing {
-			pct := -1.0
-			if snap.HasPercent {
-				pct = snap.Percent / 100
-			}
-			ui.Progress(c, pct)
-		}
+				if status := updateDialogStatus(snap); status != "" {
+					if snap.Installing {
+						mainText, detailText := splitProgressStatus(status)
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, mainText).FontSize(fsBody).SingleLine().Grow(1).
+								TextColor(updateStatusColor(t, snap))
+							if detailText != "" {
+								ui.Text(c, detailText).FontSize(fsCaption).SingleLine().
+									TextColor(t.TextMuted).Shrink(0)
+							}
+						})
+					} else {
+						ui.Text(c, status).FontSize(fsBody).SingleLine().
+							TextColor(updateStatusColor(t, snap))
+					}
+				}
+				if snap.Installing {
+					pct := -1.0
+					if snap.HasPercent {
+						pct = snap.Percent / 100
+					}
+					ui.Progress(c, pct)
+				}
 
-		// 代理开关从设置挪到这里：更新走不走代理是"这一次更新"的网络选择，
-		// 摆在更新弹窗里离动作更近；地址每次现读，跟系统/环境变量保持一致。
-		if addr := update.ProxyAddress(); addr != "" {
-			on := update.UseProxy()
-			if u.app.cfg != nil {
-				on = u.app.cfg.UpdatesUseProxy()
-			}
-			if ui.Checkbox(c, &on, "使用代理 "+addr).Changed() {
-				u.setUseProxy(on)
-			}
-		}
-
-		ui.Spacer(c)
+				// 代理开关从设置挪到这里：更新走不走代理是"这一次更新"的网络选择，
+				// 摆在更新弹窗里离动作更近；地址每次现读，跟系统/环境变量保持一致。
+				if addr := update.ProxyAddress(); addr != "" {
+					on := update.UseProxy()
+					if u.app.cfg != nil {
+						on = u.app.cfg.UpdatesUseProxy()
+					}
+					if ui.Checkbox(c, &on, "使用代理 "+addr).SingleLine().Changed() {
+						u.setUseProxy(on)
+					}
+				}
+			})
+		})
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			switch {
 			case snap.Installing:
-				// 下载/替换途中不再给可点的按钮，进度行就是当前状态。
+				// 稳住右侧「关闭」位置，下载/替换途中按钮不左右跳变。
+				ui.Spacer(c)
 			case snap.Newer && snap.ZipURL != "":
 				if ui.PrimaryButton(c, "立即更新").Grow(1).Clicked() {
 					u.app.installUpdate(snap)
@@ -323,7 +386,8 @@ func (u *updateWindow) body(c *ui.Context, t *ui.Theme) {
 				if snap.Busy {
 					label = "正在检查…"
 				}
-				if ui.PrimaryButton(c, label).Grow(1).Clicked() {
+				// 已是最新时降为次要按钮，不和「立即更新」抢视觉权重。
+				if ui.Button(c, label).Grow(1).Disabled(snap.Busy).Clicked() {
 					if !snap.Busy {
 						u.app.checkUpdatesNow(func() {
 							if u.win != nil {
@@ -360,6 +424,9 @@ func (u *updateWindow) setUseProxy(on bool) {
 // 检查中、失败、下载进度、已是最新这些才需要一行字。
 func updateDialogStatus(snap updateSnapshot) string {
 	if snap.Newer && !snap.Installing && !snap.Busy && snap.Err == "" && snap.Progress == "" {
+		return ""
+	}
+	if !snap.Newer && !snap.Installing && !snap.Busy && snap.Err == "" && !snap.At.IsZero() {
 		return ""
 	}
 	return updateStatusText(snap)

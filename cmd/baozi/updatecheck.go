@@ -10,6 +10,7 @@ import (
 	"baozi/internal/update"
 	"baozi/internal/version"
 
+	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
 )
 
@@ -174,7 +175,9 @@ func (a *application) afterNewVersion(rel *update.Release) {
 	if already || a.updateWin == nil {
 		return
 	}
-	a.updateWin.show()
+	mygo.RunOnMain(func() {
+		a.updateWin.show()
+	})
 }
 
 // refreshUpdateUI 请两块界面各重画一帧。
